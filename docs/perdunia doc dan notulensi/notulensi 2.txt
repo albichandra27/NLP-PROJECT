@@ -1,0 +1,12 @@
+Apa itu BERT? BERT (Bidirectional Encoder Representations from Transformers) adalah arsitektur deep learning berbasis Transformer Encoder yang dikembangkan oleh Google. Berbeda dengan model lama yang membaca teks satu arah (kiri ke kanan), BERT membaca konteks kata secara dua arah (bidirectional) menggunakan mekanisme self-attention. Artinya, BERT memahami makna sebuah kata berdasarkan kata-kata sebelum dan sesudahnya secara bersamaan (misalnya, kata "bunga" pada "bunga pinjaman" akan punya representasi vektor yang berbeda dengan "bunga mawar").
+
+Bagaimana hubungannya dengan proyek ini? Proyek ini tidak melatih BERT dari awal dan tidak memakai BERT untuk membuat ringkasan secara langsung. Proyek ini memakai turunan BERT untuk level kalimat (Sentence-BERT / model paraphrase-multilingual-MiniLM-L12-v2):
+Model tersebut mengubah setiap ulasan Kredivo menjadi satu vektor angka (sentence embedding) yang mewakili makna semantik kalimatnya—sehingga ulasan berbahasa Indonesia yang maknanya mirip (misalnya "akun keblokir" dan "tidak bisa login") memiliki posisi vektor yang berdekatan.
+Vektor-vektor inilah yang kemudian dipakai oleh BERTopic (bersama UMAP untuk meringkas dimensi dan HDBSCAN untuk mengelompokkan) guna membentuk klaster topik ulasan secara otomatis.
+
+Secara konsep dan arsitektur, rencana yang ditulis Asyam sudah rapi, masuk akal, dan sesuai standar riset NLP terapan: text preprocessing → text representation → semantic topic clustering → keyword extraction → text summarization → evaluation & error analysis.
+
+Dan untuk pertanyaan terakhir Asyam ("sequence labeling ga aku pake jadi task utamanya... ya gasiii? cmiiw"): Betul sekali, 100% tepat.
+
+Sequence labeling adalah tugas memberi label pada setiap token/kata secara berurutan (misalnya menandai mana kata nama orang/tempat di NER, atau jenis kata di POS Tagging).
+Karena tujuan proyek ini adalah merangkum kumpulan ulasan per topik (topic-based multi-document extractive summarization), memang yang dibutuhkan adalah representasi makna kalimat/dokumen, clustering topik, dan ranking kalimat—bukan pelabelan per kata. (Kolom evidence_span yang ada di CSV Kaggle hanya metadata tambahan dari pembuat dataset; tidak menjadikannya tugas sequence labeling adalah keputusan fokus yang benar).

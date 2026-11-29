@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import json
 import html
 import sys
@@ -29,10 +30,12 @@ from kredivo_project.inference import (
     read_uploaded_table,
 )
 from kredivo_project.pipeline import run_pipeline
-from kredivo_project.summarization import MODEL_NAMES
+from kredivo_project.summarization import MODEL_NAMES, clean_display_sentence
 from kredivo_project.preprocessing import document_key, is_generic_praise
 from kredivo_project.pipeline_audit import append_pipeline_gap_note
 from kredivo_project.exporting import build_xlsx_bytes
+from kredivo_project.evaluation import merge_uploaded_reference_summaries, reevaluate_from_saved_outputs
+from kredivo_project.audit import merge_and_evaluate_uploaded_audit
 
 st.set_page_config(
     page_title="Kredivo Topic Summarizer",
@@ -40,6 +43,18 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+
+
+def _supports_str_width(fn) -> bool:
+    param = inspect.signature(fn).parameters.get("width")
+    return param is not None and isinstance(param.default, str)
+
+
+_W_DATAFRAME = {"width": "stretch"} if _supports_str_width(st.dataframe) else {"use_container_width": True}
+_W_PLOTLY = {"width": "stretch"} if _supports_str_width(st.plotly_chart) else {"use_container_width": True}
+_W_BUTTON = {"width": "stretch"} if _supports_str_width(st.button) else {"use_container_width": True}
+_W_DOWNLOAD = {"width": "stretch"} if _supports_str_width(st.download_button) else {"use_container_width": True}
+_W_SUBMIT = {"width": "stretch"} if _supports_str_width(st.form_submit_button) else {"use_container_width": True}
 
 st.markdown(
     """
@@ -121,7 +136,8 @@ def _render_source_evidence_list(
     key_prefix: str = "ev",
 ) -> None:
     for row in sentences_df.itertuples(index=False):
-        st.markdown(f"**{int(row.rank)}.** {row.sentence}")
+        shown_sentence = getattr(row, "display_sentence", "") or clean_display_sentence(str(row.sentence)) or str(row.sentence)
+        st.markdown(f"**{int(row.rank)}.** {shown_sentence}")
         try:
             ids = [str(x) for x in json.loads(row.source_review_ids)]
         except Exception:
@@ -197,7 +213,7 @@ def render_overview(
         )
         fig.update_layout(yaxis_title="Topik BERTopic", xaxis_title="Jumlah ulasan sumber", height=520)
         fig.update_traces(textposition="outside")
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, **_W_PLOTLY)
 
     outlier_row = topics[topics["topic_id"].astype(int) == -1]
     if not outlier_row.empty:
@@ -222,7 +238,7 @@ def render_overview(
         summary_preview = summary_preview[summary_preview["model"] == winner]
         st.dataframe(
             summary_preview[["topic_id", "topic_label", "model", "summary", "total_source_reviews"]],
-            use_container_width=True,
+            **_W_DATAFRAME,
             hide_index=True,
         )
 
@@ -296,7 +312,7 @@ def render_topic_explorer(
                         title=f"Skor c-TF-IDF Kata Kunci — Topik {selected_id}",
                     )
                     fig_kw.update_layout(yaxis_title="Kata Kunci", xaxis_title="Skor c-TF-IDF", height=360)
-                    st.plotly_chart(fig_kw, use_container_width=True)
+                    st.plotly_chart(fig_kw, **_W_PLOTLY)
             else:
                 st.info("Kata kunci c-TF-IDF belum tersedia untuk topik ini.")
 
@@ -317,13 +333,13 @@ def render_topic_explorer(
                         text="jumlah",
                     )
                     fig_score.update_layout(xaxis_title="Rating (score)", yaxis_title="Jumlah Review", height=220)
-                    st.plotly_chart(fig_score, use_container_width=True)
+                    st.plotly_chart(fig_score, **_W_PLOTLY)
 
                 if "sentiment" in topic_reviews.columns:
                     sent_counts = topic_reviews["sentiment"].astype(str).value_counts().reset_index()
                     sent_counts.columns = ["sentiment", "jumlah"]
                     st.caption("Distribusi kolom `sentiment` dari CSV (label awal — belum tervalidasi manual):")
-                    st.dataframe(sent_counts, use_container_width=True, hide_index=True)
+                    st.dataframe(sent_counts, **_W_DATAFRAME, hide_index=True)
             else:
                 st.info("Detail ulasan untuk topik ini belum tersedia.")
 
@@ -392,7 +408,7 @@ def render_topic_explorer(
         ]
         st.dataframe(
             filtered_topic_reviews[show_cols].head(int(max_rows)),
-            use_container_width=True,
+            **_W_DATAFRAME,
             hide_index=True,
         )
     else:
@@ -501,12 +517,12 @@ def render_analyze_new_reviews(topics: pd.DataFrame, keywords: pd.DataFrame, cfg
                     pd.DataFrame(
                         [{"no": i + 1, "content": txt} for i, txt in enumerate(st.session_state["manual_review_items"])]
                     ),
-                    use_container_width=True,
+                    **_W_DATAFRAME,
                     hide_index=True,
                     height=130,
                 )
 
-        if st.button("Analyze Manual Reviews", type="primary", use_container_width=True, key="btn_analyze_manual"):
+        if st.button("Analyze Manual Reviews", type="primary", **_W_BUTTON, key="btn_analyze_manual"):
             parsed = parse_manual_reviews(bulk_text, st.session_state["manual_review_items"])
             if parsed.empty:
                 st.warning("Masukkan minimal satu ulasan terlebih dahulu sebelum menekan Analyze.")
@@ -545,9 +561,9 @@ def render_analyze_new_reviews(topics: pd.DataFrame, keywords: pd.DataFrame, cfg
                 )
                 if upload_meta["optional_columns_found"]:
                     st.caption(f"Kolom opsional terdeteksi: {', '.join(upload_meta['optional_columns_found'])}")
-                st.dataframe(prepared_df.head(10), use_container_width=True, hide_index=True)
+                st.dataframe(prepared_df.head(10), **_W_DATAFRAME, hide_index=True)
 
-                if st.button("Analyze Uploaded Dataset", type="primary", use_container_width=True, key="btn_analyze_csv"):
+                if st.button("Analyze Uploaded Dataset", type="primary", **_W_BUTTON, key="btn_analyze_csv"):
                     with st.spinner("Memproses seluruh dataset melalui BERTopic & model terpilih..."):
                         result = analyze_new_reviews(
                             prepared_df,
@@ -589,7 +605,7 @@ def render_analyze_new_reviews(topics: pd.DataFrame, keywords: pd.DataFrame, cfg
     invalid_df = analysis.get("invalid_reviews", pd.DataFrame())
     if not invalid_df.empty:
         with st.expander(f"Review Tidak Valid / Kosong ({len(invalid_df)} baris)", expanded=False):
-            st.dataframe(invalid_df, use_container_width=True, hide_index=True)
+            st.dataframe(invalid_df, **_W_DATAFRAME, hide_index=True)
 
     if analysis["status"] == "no_valid_reviews":
         st.warning("Seluruh input tidak valid atau kosong setelah preprocessing, sehingga tidak dapat diproses lebih lanjut.")
@@ -600,7 +616,7 @@ def render_analyze_new_reviews(topics: pd.DataFrame, keywords: pd.DataFrame, cfg
         c_tbl, c_chart = st.columns([1.2, 1.0])
         with c_tbl:
             st.markdown("**Ringkasan Distribusi Topik pada Input Baru**")
-            st.dataframe(overview_df, use_container_width=True, hide_index=True)
+            st.dataframe(overview_df, **_W_DATAFRAME, hide_index=True)
         with c_chart:
             fig_new = px.bar(
                 overview_df.sort_values("review_count"),
@@ -611,7 +627,7 @@ def render_analyze_new_reviews(topics: pd.DataFrame, keywords: pd.DataFrame, cfg
                 title="Jumlah Review per Topik (Input Baru)",
             )
             fig_new.update_layout(yaxis_title="Topik", xaxis_title="Jumlah Review", height=320)
-            st.plotly_chart(fig_new, use_container_width=True)
+            st.plotly_chart(fig_new, **_W_PLOTLY)
 
     # Per-topic extractive summaries & source traceability
     st.subheader("Ringkasan Ekstraktif & Source Traceability per Topik")
@@ -640,7 +656,7 @@ def render_analyze_new_reviews(topics: pd.DataFrame, keywords: pd.DataFrame, cfg
                     st.markdown("**Review yang terpetakan ke topik ini:**")
                     st.dataframe(
                         topic_reviews[[c for c in ["reviewId", "content", "topic_similarity"] if c in topic_reviews]],
-                        use_container_width=True,
+                        **_W_DATAFRAME,
                         hide_index=True,
                     )
                 else:
@@ -673,7 +689,7 @@ def render_analyze_new_reviews(topics: pd.DataFrame, keywords: pd.DataFrame, cfg
             )
             st.dataframe(
                 excluded_reviews[[c for c in ["reviewId", "content", "topic_id", "topic_label", "topic_similarity", "topic_status"] if c in excluded_reviews]],
-                use_container_width=True,
+                **_W_DATAFRAME,
                 hide_index=True,
             )
 
@@ -686,7 +702,7 @@ def render_analyze_new_reviews(topics: pd.DataFrame, keywords: pd.DataFrame, cfg
             ]
             if c in reviews_assigned.columns
         ]
-        st.dataframe(reviews_assigned[display_cols], use_container_width=True, hide_index=True)
+        st.dataframe(reviews_assigned[display_cols], **_W_DATAFRAME, hide_index=True)
 
 
 def render_compare_models(
@@ -717,23 +733,23 @@ def render_compare_models(
             "topic_diversity", "document_coverage", "outlier_rate", "silhouette", "processing_seconds",
             "manual_label_support", "selection_basis", "error",
         ] if c in embedding_validation.columns]
-        st.dataframe(embedding_validation[display_cols], use_container_width=True, hide_index=True)
+        st.dataframe(embedding_validation[display_cols], **_W_DATAFRAME, hide_index=True)
         valid_embedding_rows = embedding_validation[embedding_validation.get("status", pd.Series(dtype=str)).eq("completed")].copy()
         if not valid_embedding_rows.empty and "quality_score" in valid_embedding_rows:
             fig_emb = px.bar(valid_embedding_rows, x="embedding_model", y="quality_score", title="Skor seleksi embedding pada validation split")
             fig_emb.update_layout(xaxis_title="Embedding architecture", yaxis_title="Quality score", height=400)
-            st.plotly_chart(fig_emb, use_container_width=True)
+            st.plotly_chart(fig_emb, **_W_PLOTLY)
         selection_weights = embedding_selection.get("selection_weights")
         if selection_weights:
             st.caption("Bobot seleksi validation: " + " · ".join(f"{key} {float(value):.0%}" for key, value in selection_weights.items()))
         embedding_failures = read_csv("embedding_model_failures.csv")
         if not embedding_failures.empty:
             with st.expander("Kandidat embedding yang gagal dimuat/dievaluasi"):
-                st.dataframe(embedding_failures, use_container_width=True, hide_index=True)
+                st.dataframe(embedding_failures, **_W_DATAFRAME, hide_index=True)
         if not embedding_test.empty:
             st.markdown("**Hasil holdout test (report-only)**")
             test_cols = [c for c in ["embedding_model", "status", "accuracy", "macro_f1", "weighted_f1", "weak_label_accuracy", "weak_label_macro_f1", "ari", "nmi", "v_measure", "c_v", "c_npmi", "topic_diversity", "document_coverage", "outlier_rate", "silhouette", "processing_seconds", "manual_label_support", "error"] if c in embedding_test.columns]
-            st.dataframe(embedding_test[test_cols], use_container_width=True, hide_index=True)
+            st.dataframe(embedding_test[test_cols], **_W_DATAFRAME, hide_index=True)
         annotation_template = OUTPUT_DIR / "topic_annotation_template.csv"
         if annotation_template.exists():
             st.download_button("Unduh Template Anotasi Accuracy", annotation_template.read_bytes(), file_name="topic_annotation_template.csv")
@@ -752,11 +768,11 @@ def render_compare_models(
         if str(selection.get("status", "")).startswith("fallback"):
             st.warning("Metode produksi saat ini adalah fallback baseline karena validation belum memberikan bukti yang cukup. Jangan klaim sebagai pemenang benchmark.")
         st.caption("Skor seleksi validation: 28% candidate coverage + 19% keyword coverage + 19% diversity + 29% topic alignment + 5% runtime. Exact source evidence wajib 100%. Skor ini quality proxy, bukan accuracy. Test tidak dipakai memilih model.")
-        st.dataframe(val, hide_index=True, use_container_width=True)
-        st.plotly_chart(px.bar(val, x="model", y="quality_score", title="Skor seleksi validation", color="model"), use_container_width=True)
+        st.dataframe(val, hide_index=True, **_W_DATAFRAME)
+        st.plotly_chart(px.bar(val, x="model", y="quality_score", title="Skor seleksi validation", color="model"), **_W_PLOTLY)
         if not test.empty:
             st.subheader("Evaluasi holdout test")
-            st.dataframe(test, hide_index=True, use_container_width=True)
+            st.dataframe(test, hide_index=True, **_W_DATAFRAME)
         if not cases.empty:
             st.subheader("Kasus berkualitas tinggi dan rendah (test)")
             test_cases = cases[cases["split"] == "test"]
@@ -772,7 +788,7 @@ def render_compare_models(
         preview = read_csv("offline_sample_comparison.csv")
         if not preview.empty:
             st.info("Benchmark awal dari sampel kategori CSV (label belum diaudit), bukan hasil BERTopic atau pemilihan produksi.")
-            st.dataframe(preview, hide_index=True, use_container_width=True)
+            st.dataframe(preview, hide_index=True, **_W_DATAFRAME)
             offline_cases = read_csv("offline_sample_cases.csv")
             if not offline_cases.empty:
                 for model, grp in offline_cases[offline_cases.split == "test"].groupby("model"):
@@ -910,7 +926,7 @@ def render_compare_models(
             )
 
     st.subheader("2. Metrik Otomatis pada Topik Terpilih")
-    st.dataframe(comp_filtered, use_container_width=True, hide_index=True)
+    st.dataframe(comp_filtered, **_W_DATAFRAME, hide_index=True)
 
     if len(comp_filtered) >= 2:
         ch1, ch2 = st.columns(2)
@@ -923,7 +939,7 @@ def render_compare_models(
                 title="Keyword Coverage vs Redundancy (Topik Terpilih)",
             )
             fig_cov.update_layout(yaxis_title="Skor (0–1)", xaxis_title="Metode", height=330)
-            st.plotly_chart(fig_cov, use_container_width=True)
+            st.plotly_chart(fig_cov, **_W_PLOTLY)
         with ch2:
             fig_time = px.bar(
                 comp_filtered,
@@ -934,13 +950,13 @@ def render_compare_models(
             )
             fig_time.update_traces(texttemplate="%{text:.4f}s", textposition="outside")
             fig_time.update_layout(yaxis_title="Detik", xaxis_title="Metode", height=330)
-            st.plotly_chart(fig_time, use_container_width=True)
+            st.plotly_chart(fig_time, **_W_PLOTLY)
 
     st.subheader("3. Perbedaan Kalimat Terpilih & Source Traceability")
     overlap_df = cmp_result["sentence_overlap"]
     if not overlap_df.empty:
         keep_cols = ["sentence", "source_review_count", "source_occurrences"] + [c for c in chosen_models if c in overlap_df]
-        st.dataframe(overlap_df[keep_cols], use_container_width=True, hide_index=True)
+        st.dataframe(overlap_df[keep_cols], **_W_DATAFRAME, hide_index=True)
 
     detail_tabs = st.tabs(chosen_models)
     for tab, model_name in zip(detail_tabs, chosen_models):
@@ -960,29 +976,36 @@ def render_compare_models(
         )
         st.markdown(
             "Dataset Kredivo berisi ulasan tanpa ringkasan referensi emas (*gold reference*), sehingga proyek **tidak menampilkan angka ROUGE dummy** atau menggunakan output model sebagai referensi. "
-            "Untuk menghitung ROUGE secara sah: baca contoh review pada `outputs/reference_examples.csv`, isi `reference_summary` secara independen pada `outputs/reference_summaries_template.csv`, lalu jalankan ulang `python scripts/run_pipeline.py`."
+            "Untuk menghitung ROUGE langsung dari web: unduh lembar kerja di bawah, baca contoh review per `topic_id`, isi kolom **`reference_summary`**, lalu unggah kembali untuk langsung menghitung ROUGE tanpa menjalankan ulang BERTopic."
         )
     else:
-        comp_eval = eval_summary["comparison_df"]
-        st.dataframe(comp_eval, use_container_width=True, hide_index=True)
+        comp_eval = eval_summary["comparison_df"].copy()
+        for num_col in ("ROUGE_1", "ROUGE_2", "ROUGE_L", "bertscore_f1", "evaluated_topics"):
+            if num_col in comp_eval.columns:
+                comp_eval[num_col] = pd.to_numeric(comp_eval[num_col], errors="coerce")
+        st.dataframe(comp_eval, hide_index=True, **_W_DATAFRAME)
         rouge_plot = comp_eval.melt(
             id_vars="model", value_vars=["ROUGE_1", "ROUGE_2", "ROUGE_L"], var_name="Metrik", value_name="F1"
         )
         fig_r = px.bar(rouge_plot, x="model", y="F1", color="Metrik", barmode="group", title="Perbandingan ROUGE F1 (Test Split)")
-        st.plotly_chart(fig_r, use_container_width=True)
+        st.plotly_chart(fig_r, **_W_PLOTLY)
 
         if not eval_summary["ablation_df"].empty:
+            ablation_df = eval_summary["ablation_df"].copy()
+            for num_col in ("summary_sentences", "ROUGE_1", "ROUGE_2", "ROUGE_L"):
+                if num_col in ablation_df.columns:
+                    ablation_df[num_col] = pd.to_numeric(ablation_df[num_col], errors="coerce")
             st.markdown("**Ablation Panjang Ringkasan (1, 2, 3, dan konfigurasi utama kalimat)**")
             fig_ab = px.line(
-                eval_summary["ablation_df"],
+                ablation_df,
                 x="summary_sentences",
                 y="ROUGE_L",
                 color="model",
                 markers=True,
                 title="Pengaruh Jumlah Kalimat terhadap ROUGE-L",
             )
-            st.plotly_chart(fig_ab, use_container_width=True)
-            st.dataframe(eval_summary["ablation_df"], use_container_width=True, hide_index=True)
+            st.plotly_chart(fig_ab, **_W_PLOTLY)
+            st.dataframe(ablation_df, hide_index=True, **_W_DATAFRAME)
 
         if not eval_summary["errors_df"].empty:
             st.markdown("**Kasus Terbaik & Terburuk (Error Analysis)**")
@@ -991,7 +1014,84 @@ def render_compare_models(
                 for c in ["topic_id", "model", "case_type", "ROUGE_L", "prediction", "reference", "error_reason", "reviewer_notes"]
                 if c in eval_summary["errors_df"]
             ]
-            st.dataframe(eval_summary["errors_df"][err_cols], use_container_width=True, hide_index=True)
+            st.dataframe(eval_summary["errors_df"][err_cols], hide_index=True, **_W_DATAFRAME)
+
+    refs_template_path = OUTPUT_DIR / "reference_summaries_template.csv"
+    refs_examples_path = OUTPUT_DIR / "reference_examples.csv"
+    human_eval_path = OUTPUT_DIR / "human_evaluation_template.csv"
+    if refs_template_path.exists():
+        with st.expander("Kelola Reference Summary & Hitung ROUGE dari Web", expanded=not eval_summary["rouge_available"]):
+            dl1, dl2, dl3 = st.columns(3)
+            with dl1:
+                _download_xlsx(
+                    "Unduh Lembar Kerja Reference (.xlsx)",
+                    "kredivo_reference_worksheet.xlsx",
+                    {
+                        "reference_summaries": read_csv("reference_summaries_template.csv"),
+                        "reference_examples": read_csv("reference_examples.csv"),
+                    },
+                    "dl_ref_xlsx",
+                )
+            with dl2:
+                st.download_button(
+                    "Unduh Template Reference (CSV)",
+                    refs_template_path.read_bytes(),
+                    file_name="reference_summaries_template.csv",
+                    mime="text/csv",
+                    key="dl_ref_csv",
+                    **_W_DOWNLOAD,
+                )
+            with dl3:
+                if refs_examples_path.exists():
+                    st.download_button(
+                        "Unduh Contoh Review Test (CSV)",
+                        refs_examples_path.read_bytes(),
+                        file_name="reference_examples.csv",
+                        mime="text/csv",
+                        key="dl_ref_examples_csv",
+                        **_W_DOWNLOAD,
+                    )
+
+            ref_upload = st.file_uploader(
+                "Upload Reference Summary yang Sudah Diisi (.csv / .xlsx)",
+                type=["csv", "xlsx"],
+                key="reference_summary_upload",
+            )
+            if ref_upload is not None:
+                try:
+                    uploaded_refs = read_uploaded_table(ref_upload)
+                    if "topic_id" not in uploaded_refs.columns or "reference_summary" not in uploaded_refs.columns:
+                        st.error("File upload wajib memiliki kolom `topic_id` dan `reference_summary`.")
+                    else:
+                        filled_rows = uploaded_refs[
+                            uploaded_refs["reference_summary"].fillna("").astype(str).str.strip().ne("")
+                        ].copy()
+                        st.caption(f"Terdeteksi **{len(filled_rows):,} topik** memiliki `reference_summary` terisi dari total {len(uploaded_refs):,} baris.")
+                        if not filled_rows.empty:
+                            preview_cols = [c for c in ("topic_id", "topic_label", "reference_summary", "annotator") if c in filled_rows.columns]
+                            st.dataframe(filled_rows[preview_cols].head(10), hide_index=True, **_W_DATAFRAME)
+                        if st.button("Simpan & Hitung Evaluasi ROUGE Sekarang", type="primary", key="btn_save_eval_rouge", **_W_BUTTON):
+                            with st.spinner("Menyimpan reference summary dan menghitung ROUGE, length ablation, serta BERTScore..."):
+                                _, filled_count = merge_uploaded_reference_summaries(uploaded_refs, OUTPUT_DIR)
+                                eval_res = reevaluate_from_saved_outputs(OUTPUT_DIR, cfg, embedding_model=comparison_embedding)
+                            st.cache_data.clear()
+                            st.success(
+                                f"Tersimpan {filled_count} reference summary · Topik terevaluasi: {eval_res.get('evaluated_topics', 0)} · "
+                                f"Status BERTScore: {eval_res.get('bertscore_status', 'unknown')}"
+                            )
+                            st.rerun()
+                except Exception as exc:
+                    st.error(f"Gagal memproses file reference summary: {exc}")
+
+            if human_eval_path.exists():
+                st.download_button(
+                    "Unduh Lembar Penilaian Manual Human Eval (CSV)",
+                    human_eval_path.read_bytes(),
+                    file_name="human_evaluation_template.csv",
+                    mime="text/csv",
+                    key="dl_human_eval_csv",
+                    **_W_DOWNLOAD,
+                )
 
     with st.expander("Definisi Singkat Metrik Evaluasi (Untuk Presentasi)", expanded=False):
         st.markdown(
@@ -1025,7 +1125,7 @@ def _download_xlsx(label: str, filename: str, sheets: dict[str, pd.DataFrame], k
         st.download_button(
             label, payload, file_name=filename,
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            use_container_width=True, key=key,
+            **_W_DOWNLOAD, key=key,
         )
     except Exception as exc:
         st.error(f"Workbook {filename} gagal dibuat: {exc}")
@@ -1052,7 +1152,7 @@ def render_dataset_manager() -> None:
             active_path.read_bytes(),
             file_name=active_path.name,
             mime="text/csv" if active_path.suffix.casefold() == ".csv" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            use_container_width=True,
+            **_W_DOWNLOAD,
             key="download_active_dataset",
         )
 
@@ -1102,9 +1202,9 @@ def render_dataset_manager() -> None:
             m4.metric("Duplikasi ternormalisasi", f"{duplicate_extra:,}")
             st.caption(f"Pujian generik terdeteksi: {int(generic_mask.sum()):,} dokumen unik. Kategori ini tetap tercatat dalam overview, tetapi tidak dipaksa menjadi topik.")
             st.subheader("Pratinjau dataset")
-            st.dataframe(raw.head(12), use_container_width=True, hide_index=True)
+            st.dataframe(raw.head(12), **_W_DATAFRAME, hide_index=True)
 
-            if st.button("Jadikan Dataset Ini sebagai Dataset Aktif", type="primary", use_container_width=True, key="set_active_dataset"):
+            if st.button("Jadikan Dataset Ini sebagai Dataset Aktif", type="primary", **_W_BUTTON, key="set_active_dataset"):
                 suffix = Path(uploaded.name).suffix.casefold()
                 if suffix not in {".csv", ".xlsx"}:
                     st.error("Gunakan format CSV atau XLSX.")
@@ -1153,7 +1253,7 @@ def render_dataset_manager() -> None:
     if template_path.exists():
         st.download_button(
             "Unduh Template Anotasi Topik (CSV)", template_path.read_bytes(),
-            file_name="topic_annotation_template.csv", use_container_width=True,
+            file_name="topic_annotation_template.csv", **_W_DOWNLOAD,
         )
         st.caption("Isi manual_issue_category, lalu tandai reviewed=true. Gunakan adjudicated_label jika dua anotator sudah mencapai keputusan akhir.")
 
@@ -1167,7 +1267,7 @@ def render_dataset_manager() -> None:
             if not required_key or not has_label or not has_review_flag:
                 st.error("File anotasi harus memiliki doc_id atau reviewId, manual_issue_category atau adjudicated_label, serta kolom reviewed.")
             else:
-                st.dataframe(ann.head(10), use_container_width=True, hide_index=True)
+                st.dataframe(ann.head(10), **_W_DATAFRAME, hide_index=True)
                 if st.button("Simpan Anotasi untuk Benchmark", type="primary", key="save_manual_annotations"):
                     DATA_DIR.mkdir(parents=True, exist_ok=True)
                     ann_path = DATA_DIR / "manual_topic_annotations.csv"
@@ -1250,7 +1350,7 @@ def render_pipeline_gap_analysis() -> None:
         b.metric("Warning", int((status_col == "warning").sum()))
         c.metric("Pending", int((status_col == "pending").sum()))
         st.subheader("Temuan otomatis dari pipeline")
-        st.dataframe(report, use_container_width=True, hide_index=True)
+        st.dataframe(report, **_W_DATAFRAME, hide_index=True)
         st.download_button("Unduh Laporan Gap Pipeline", report.to_csv(index=False).encode("utf-8-sig"), file_name="pipeline_gap_report.csv")
 
     st.divider()
@@ -1264,7 +1364,7 @@ def render_pipeline_gap_analysis() -> None:
         finding = st.text_input("Kesalahan atau ketidaksesuaian yang ditemukan", placeholder="Contoh: kalimat tentang bunga masuk ke topik pembayaran")
         impact = st.text_area("Dampak terhadap hasil", placeholder="Jelaskan dampaknya terhadap topic, summary, atau evaluasi.")
         recommendation = st.text_area("Rekomendasi perbaikan", placeholder="Jelaskan tindakan teknis yang perlu dilakukan.")
-        submitted = st.form_submit_button("Tambah Temuan Gap", type="primary", use_container_width=True)
+        submitted = st.form_submit_button("Tambah Temuan Gap", type="primary", **_W_SUBMIT)
     if submitted:
         if not finding.strip() or not impact.strip() or not recommendation.strip():
             st.error("Isi temuan, dampak, dan rekomendasi terlebih dahulu.")
@@ -1275,7 +1375,7 @@ def render_pipeline_gap_analysis() -> None:
 
     if not notes.empty:
         st.subheader("Catatan Gap Manual")
-        st.dataframe(notes, use_container_width=True, hide_index=True)
+        st.dataframe(notes, **_W_DATAFRAME, hide_index=True)
         st.download_button("Unduh Catatan Gap Manual", notes.to_csv(index=False).encode("utf-8-sig"), file_name="pipeline_gap_notes.csv")
 
 
@@ -1328,7 +1428,7 @@ def render_review_explorer_and_audit(
                 key="re_keyword",
             )
             col_btn.markdown("<div style='height: 1.7rem'></div>", unsafe_allow_html=True)
-            col_btn.button("Reset Filter", on_click=_reset_review_explorer_filters, use_container_width=True, key="btn_reset_re")
+            col_btn.button("Reset Filter", on_click=_reset_review_explorer_filters, key="btn_reset_re", **_W_BUTTON)
 
             f1, f2, f3, f4, f5 = st.columns(5)
             topic_map = {tid: lbl for tid, lbl in opts["topics"]}
@@ -1395,7 +1495,7 @@ def render_review_explorer_and_audit(
                     ]
                     if c in preview_df.columns
                 ]
-                st.dataframe(preview_df[cols_to_show], use_container_width=True, hide_index=True)
+                st.dataframe(preview_df[cols_to_show], **_W_DATAFRAME, hide_index=True)
 
                 st.subheader("Detail Review Terpilih")
                 review_choices = preview_df["reviewId"].astype(str).tolist()
@@ -1470,16 +1570,48 @@ def render_review_explorer_and_audit(
         if audit:
             st.json(audit)
         st.markdown(
-            "Unduh `outputs/label_audit_sample.csv`, isi `manual_issue_category` dan `manual_severity_level`, "
-            "pastikan setiap baris `reviewed=true`, simpan kembali, lalu jalankan ulang pipeline. "
+            "Unduh sampel audit di bawah, isi **`manual_issue_category`** dan **`manual_severity_level`**, "
+            "tandai setiap baris **`reviewed=true`**, lalu unggah kembali di sini untuk langsung mengevaluasi audit tanpa CMD. "
             "Severity filter baru aktif saat agreement keseluruhan dan per kelas memenuhi ambang serta setiap kelas memiliki sampel minimum."
         )
         if (OUTPUT_DIR / "label_audit_sample.csv").exists():
             st.download_button(
-                "Unduh sampel audit label",
+                "Unduh sampel audit label (CSV)",
                 (OUTPUT_DIR / "label_audit_sample.csv").read_bytes(),
                 file_name="label_audit_sample.csv",
+                mime="text/csv",
+                key="dl_label_audit_csv",
+                **_W_DOWNLOAD,
             )
+        audit_upload = st.file_uploader(
+            "Upload Sampel Audit Label yang Sudah Diisi (.csv / .xlsx)",
+            type=["csv", "xlsx"],
+            key="label_audit_upload",
+        )
+        if audit_upload is not None:
+            try:
+                uploaded_audit = read_uploaded_table(audit_upload)
+                required_audit_cols = {"reviewId", "manual_issue_category", "manual_severity_level", "reviewed"}
+                missing_audit_cols = sorted(required_audit_cols - set(uploaded_audit.columns))
+                if missing_audit_cols:
+                    st.error(f"Kolom wajib tidak ditemukan pada file audit: {', '.join(missing_audit_cols)}")
+                else:
+                    reviewed_mask = uploaded_audit["reviewed"].astype(str).str.strip().str.casefold().isin({"true", "1", "yes", "y", "ya"})
+                    st.caption(f"Baris terbaca: **{len(uploaded_audit):,}** · Baris `reviewed=true`: **{int(reviewed_mask.sum()):,}**")
+                    st.dataframe(uploaded_audit.head(10), hide_index=True, **_W_DATAFRAME)
+                    if st.button("Simpan & Evaluasi Audit Label Sekarang", type="primary", key="btn_save_label_audit", **_W_BUTTON):
+                        new_audit = merge_and_evaluate_uploaded_audit(uploaded_audit, OUTPUT_DIR, cfg)
+                        st.cache_data.clear()
+                        if new_audit.get("passed"):
+                            st.success(
+                                f"Audit label lulus! Issue: {new_audit.get('agreement_issue_category', 0):.1%} · "
+                                f"Severity: {new_audit.get('agreement_severity_level', 0):.1%}"
+                            )
+                        else:
+                            st.warning(f"Audit tersimpan (status: {new_audit.get('status')}): {new_audit.get('reason')}")
+                        st.rerun()
+            except Exception as exc:
+                st.error(f"Gagal memproses file audit label: {exc}")
         st.caption(
             "Label tambahan pada dataset tidak digunakan sebagai ground truth untuk clustering atau summarization. "
             "Nama pengguna dan gambar profil tidak dipakai dalam pipeline/dashboard."
@@ -1523,7 +1655,7 @@ with st.sidebar:
     st.header("Kontrol Pipeline")
     st.caption(f"Dataset aktif: `{cfg.get('dataset_path', 'data/kredivo_reviews_50k.csv')}`")
     force_embedding_benchmark = st.checkbox("Benchmark ulang seluruh kandidat embedding", value=False, help="Aktifkan jika ingin mengulang perbandingan lima embedding meskipun dataset dan konfigurasi tidak berubah.")
-    if st.button("Jalankan Pipeline NLP", type="primary", use_container_width=True):
+    if st.button("Jalankan Pipeline NLP", type="primary", **_W_BUTTON):
         try:
             with st.spinner("Menjalankan audit data, BERTopic, summarization, dan evaluasi..."):
                 run_res = run_pipeline(force_embedding_benchmark=force_embedding_benchmark)

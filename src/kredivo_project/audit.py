@@ -187,3 +187,79 @@ def evaluate_label_audit(
 
 def save_audit_status(path: Path, status: dict) -> None:
     path.write_text(json.dumps(status, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def merge_and_evaluate_uploaded_audit(uploaded_df: pd.DataFrame, output_dir: Path, cfg: dict) -> dict:
+    """Merge uploaded manual label-audit decisions, evaluate thresholds, and persist statuses."""
+    if uploaded_df is None or uploaded_df.empty:
+        raise ValueError("File audit label kosong.")
+    required_upload = {"reviewId", "manual_issue_category", "manual_severity_level", "reviewed"}
+    missing = sorted(required_upload - set(uploaded_df.columns))
+    if missing:
+        raise ValueError(f"Kolom wajib tidak ditemukan pada file audit: {', '.join(missing)}")
+
+    audit_path = output_dir / "label_audit_sample.csv"
+    up = uploaded_df.copy()
+    up["reviewId"] = up["reviewId"].astype(str).str.strip()
+    up = up[up["reviewId"].ne("")].drop_duplicates("reviewId", keep="last").set_index("reviewId")
+    if up.empty:
+        raise ValueError("Tidak ada baris dengan reviewId valid pada file audit.")
+
+    if audit_path.exists() and audit_path.stat().st_size > 0:
+        base = pd.read_csv(audit_path, keep_default_na=False)
+        base["reviewId"] = base["reviewId"].astype(str).str.strip()
+        for col in ("manual_issue_category", "manual_severity_level", "reviewer_notes"):
+            if col not in up.columns:
+                continue
+            if col not in base.columns:
+                base[col] = ""
+            mapping = {rid: ("" if pd.isna(val) else str(val).strip()) for rid, val in up[col].items()}
+            mapped = base["reviewId"].map(mapping)
+            matched = mapped.notna()
+            base.loc[matched, col] = mapped.loc[matched].astype(str)
+        rev_mapping = {
+            rid: str(val).strip().casefold() in {"true", "1", "yes", "y", "ya"}
+            for rid, val in up["reviewed"].items()
+        }
+        rev_mapped = base["reviewId"].map(rev_mapping)
+        rev_matched = rev_mapped.notna()
+        base.loc[rev_matched, "reviewed"] = rev_mapped.loc[rev_matched].astype(bool)
+    else:
+        missing_base = [col for col in AUDIT_COLUMNS if col not in uploaded_df.columns]
+        if missing_base:
+            raise FileNotFoundError(
+                f"File outputs/label_audit_sample.csv belum ada dan file upload kekurangan kolom: {', '.join(missing_base)}"
+            )
+        base = uploaded_df[AUDIT_COLUMNS].copy()
+        for col in ("reviewId", "manual_issue_category", "manual_severity_level", "reviewer_notes"):
+            base[col] = base[col].fillna("").astype(str).str.strip()
+        base["reviewed"] = base["reviewed"].astype(str).str.strip().str.casefold().isin({"true", "1", "yes", "y", "ya"})
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    base.to_csv(audit_path, index=False, encoding="utf-8-sig")
+
+    audit_status = evaluate_label_audit(
+        audit_path,
+        min_agreement=float(cfg.get("label_audit_min_agreement", cfg.get("audit_min_agreement", 0.80))),
+        min_class_agreement=float(cfg.get("label_audit_min_class_agreement", cfg.get("audit_min_class_agreement", 0.70))),
+        min_class_support=int(cfg.get("label_audit_min_class_support", cfg.get("audit_min_class_support", 10))),
+    )
+    save_audit_status(output_dir / "label_audit_status.json", audit_status)
+
+    gap_findings = None
+    quality_path = output_dir / "data_quality_report.json"
+    if quality_path.exists():
+        from .pipeline_audit import build_pipeline_gap_report
+        quality = json.loads(quality_path.read_text(encoding="utf-8"))
+        gap_report = build_pipeline_gap_report(quality, output_dir, cfg)
+        gap_findings = int(len(gap_report))
+
+    run_status_path = output_dir / "run_status.json"
+    if run_status_path.exists():
+        run_status = json.loads(run_status_path.read_text(encoding="utf-8"))
+        run_status["label_audit"] = audit_status
+        if gap_findings is not None:
+            run_status["pipeline_gap_findings"] = gap_findings
+        run_status_path.write_text(json.dumps(run_status, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    return audit_status

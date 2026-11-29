@@ -1,0 +1,37 @@
+kita tentuin pakai c tf idf atau tf idf
+
+evaluasi  nya beum tau apakai apa itu
+80 training 10 validation 10 test
+output summarisation tapi per topi terus untk ngecek akurasi nya f1 score
+
+
+
+kesimulan kita pakai ctfidf
+akurasinya pakai f1 score
+
+evaluasi mya pakai rouge
+yang dibandingkanpakai lde mmr
+yang kermarin dicoba llf kmens clustering lda
+yang paling bagus bert itu rouge 1 2
+
+
+revision nya salah satu saja yang penting punya pertanyaan dan jawaban yang jelas
+tetep perbandingan nya itu mmr kira kira rouge nya mmer  berapa dan bert berapa dan masukan ke dalam laporan
+yang paling bagus menurut kita diimplementasikan dan yang sudah mencoba dimasukan ke laporan karena kita sudah mencoba
+jadi kita udah nyoba tapi yang paling terbaik bert dan lainya sudah dimasukan ke laporan nah emoji nya masih masuk itu di hilangkan
+tf idf sentence ranking
+oh iuya ada yang out off
+metode pakai 1 saja
+yang bagus yang bert ya bert semua
+kalau nambahin fitur upload dataset
+
+revisi
+satu topik aja
+per topik tadi model nya satu aja kalau laporan semua
+ 
+next step
+revisi model nya cuma satu
+trust dilaporan dimasukin perbandingan model nya
+terus masukin dataset yang upload itu
+tinggal nambahi duplikaste
+trust hilangin emoji buat preprocessing

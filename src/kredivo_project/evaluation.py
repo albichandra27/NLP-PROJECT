@@ -377,3 +377,87 @@ def run_evaluation(assignments: pd.DataFrame, topics: pd.DataFrame, keywords: pd
         "summary_sentences": base_budget,
         "bertscore_status": bertscore_status,
     }
+
+
+def merge_uploaded_reference_summaries(uploaded_df: pd.DataFrame, output_dir: Path) -> tuple[Path, int]:
+    """Merge human-written reference summaries from an uploaded CSV/XLSX into the active template."""
+    refs_path = output_dir / "reference_summaries_template.csv"
+    if not refs_path.exists() or refs_path.stat().st_size == 0:
+        raise FileNotFoundError(
+            "Template outputs/reference_summaries_template.csv belum tersedia. Jalankan pipeline utama terlebih dahulu."
+        )
+    if uploaded_df is None or uploaded_df.empty:
+        raise ValueError("File reference summary kosong.")
+    missing = [col for col in ("topic_id", "reference_summary") if col not in uploaded_df.columns]
+    if missing:
+        raise ValueError(f"Kolom wajib tidak ditemukan pada file upload: {', '.join(missing)}")
+
+    base = pd.read_csv(refs_path, keep_default_na=False)
+    base_ids = pd.to_numeric(base["topic_id"], errors="coerce")
+    base = base.loc[base_ids.notna()].copy()
+    base["topic_id"] = base_ids.loc[base_ids.notna()].astype(int)
+
+    up = uploaded_df.copy()
+    up_ids = pd.to_numeric(up["topic_id"], errors="coerce")
+    up = up.loc[up_ids.notna()].copy()
+    if up.empty:
+        raise ValueError("Tidak ada baris dengan topic_id numerik yang valid pada file upload.")
+    up["topic_id"] = up_ids.loc[up_ids.notna()].astype(int)
+    up = up.drop_duplicates("topic_id", keep="last").set_index("topic_id")
+
+    editable_cols = [c for c in ("reference_summary", "annotator", "adjudicator", "annotation_notes") if c in up.columns]
+    for col in editable_cols:
+        if col not in base.columns:
+            base[col] = ""
+        mapped = base["topic_id"].map(
+            {int(tid): ("" if pd.isna(val) else str(val).strip()) for tid, val in up[col].items()}
+        )
+        matched = mapped.notna()
+        base.loc[matched, col] = mapped.loc[matched].astype(str)
+
+    base.to_csv(refs_path, index=False, encoding="utf-8-sig")
+    filled_count = int(base["reference_summary"].astype(str).str.strip().ne("").sum())
+    return refs_path, filled_count
+
+
+def reevaluate_from_saved_outputs(output_dir: Path, cfg: dict, embedding_model=None) -> dict:
+    """Re-run ROUGE, ablation, and error analysis directly from saved evaluation topic outputs."""
+    required = [
+        "evaluation_document_topic_assignments.csv",
+        "evaluation_topics.csv",
+        "evaluation_topic_keywords_ctfidf.csv",
+    ]
+    missing = [name for name in required if not (output_dir / name).exists()]
+    if missing:
+        raise FileNotFoundError(
+            f"Artifact evaluasi belum lengkap ({', '.join(missing)}). Jalankan pipeline utama terlebih dahulu."
+        )
+
+    assignments = pd.read_csv(output_dir / "evaluation_document_topic_assignments.csv", keep_default_na=False, low_memory=False)
+    assignments["topic_id"] = pd.to_numeric(assignments["topic_id"], errors="coerce").fillna(-1).astype(int)
+    if "source_review_count" in assignments.columns:
+        assignments["source_review_count"] = pd.to_numeric(assignments["source_review_count"], errors="coerce").fillna(1).astype(int)
+    topics = pd.read_csv(output_dir / "evaluation_topics.csv", keep_default_na=False)
+    topics["topic_id"] = pd.to_numeric(topics["topic_id"], errors="coerce").fillna(-1).astype(int)
+    keywords = pd.read_csv(output_dir / "evaluation_topic_keywords_ctfidf.csv", keep_default_na=False)
+    keywords["topic_id"] = pd.to_numeric(keywords["topic_id"], errors="coerce").fillna(-1).astype(int)
+
+    eval_status = run_evaluation(assignments, topics, keywords, output_dir, cfg, embedding_model=embedding_model)
+
+    gap_findings = None
+    quality_path = output_dir / "data_quality_report.json"
+    if quality_path.exists():
+        from .pipeline_audit import build_pipeline_gap_report
+        quality = json.loads(quality_path.read_text(encoding="utf-8"))
+        gap_report = build_pipeline_gap_report(quality, output_dir, cfg)
+        gap_findings = int(len(gap_report))
+
+    run_status_path = output_dir / "run_status.json"
+    if run_status_path.exists():
+        run_status = json.loads(run_status_path.read_text(encoding="utf-8"))
+        run_status["evaluation"] = eval_status
+        if gap_findings is not None:
+            run_status["pipeline_gap_findings"] = gap_findings
+        run_status_path.write_text(json.dumps(run_status, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    return eval_status

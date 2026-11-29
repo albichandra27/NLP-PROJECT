@@ -82,3 +82,33 @@ def test_semantic_textrank_mmr_uses_embedding_and_topic_alignment():
     assert not outputs.empty
     assert set(outputs["model"]) == {"Semantic TextRank + MMR"}
     assert metrics["Semantic TextRank + MMR"]["topic_alignment"] > 0
+
+
+def test_summarizer_filters_fragments_near_duplicates_and_cleans_display_emoji():
+    from kredivo_project.benchmark import exact_evidence_rate
+    from kredivo_project.preprocessing import _EMOJI_RE
+    docs = pd.DataFrame([
+        {"doc_id": "1", "content": "kredivo. y turun. tim.", "source_review_ids": json.dumps(["r1"]), "duplicate_count": 1},
+        {"doc_id": "2", "content": "tidak pernah telat bayar.", "source_review_ids": json.dumps(["r2"]), "duplicate_count": 1},
+        {"doc_id": "3", "content": "padahal saya tidak pernah telat bayar.", "source_review_ids": json.dumps(["r3"]), "duplicate_count": 1},
+        {"doc_id": "4", "content": "TIDAK PERNAH TELAT BAYAR.", "source_review_ids": json.dumps(["r4"]), "duplicate_count": 1},
+        {"doc_id": "5", "content": "aplikasi pinjaman yang sangat membantu 😇 🙏 karena prosesnya cepat.", "source_review_ids": json.dumps(["r5"]), "duplicate_count": 1},
+        {"doc_id": "6", "content": "limit kredit saya mendadak diturunkan padahal tagihan selalu lunas.", "source_review_ids": json.dumps(["r6"]), "duplicate_count": 1},
+        {"doc_id": "7", "content": "akun kredivo terblokir tanpa pemberitahuan jelas setelah pelunasan.", "source_review_ids": json.dumps(["r7"]), "duplicate_count": 1},
+    ])
+    outputs, _ = summarize_topic(docs, n_sentences=3, keywords=["pinjaman", "limit", "akun"], topic_id=0)
+    summaries = build_summary_texts(outputs)
+    assert exact_evidence_rate(outputs, docs) == 1.0
+    for model_name in MODEL_NAMES[:3]:
+        model_rows = outputs[outputs["model"] == model_name]
+        shown = model_rows["display_sentence"].astype(str).tolist()
+        # Fragments are deprioritized while >= 3-content-token candidates are available.
+        assert not any(s.casefold().rstrip(".") in {"kredivo", "y turun", "tim"} for s in shown)
+        # Near-duplicate variants of "tidak pernah telat bayar" appear at most once.
+        telat_count = sum("telat bayar" in s.casefold() for s in shown)
+        assert telat_count <= 1
+        # Display text and summary have emoji stripped.
+        assert all(not _EMOJI_RE.search(s) for s in shown)
+        summary_text = summaries.loc[summaries["model"] == model_name, "summary"].iloc[0]
+        assert not _EMOJI_RE.search(summary_text)
+

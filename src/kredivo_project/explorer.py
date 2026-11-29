@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from .summarization import MODEL_NAMES, build_sentence_pool, build_summary_texts, summarize_topic
+from .summarization import MODEL_NAMES, build_sentence_pool, build_summary_texts, clean_display_sentence, summarize_topic
 
 
 def compare_summarizers_on_docs(
@@ -99,7 +99,7 @@ def compare_summarizers_on_docs(
             if sid not in by_sid:
                 by_sid[sid] = {
                     "sentence_id": sid,
-                    "sentence": str(row.sentence),
+                    "sentence": str(getattr(row, "display_sentence", "") or clean_display_sentence(str(row.sentence)) or row.sentence),
                     "source_review_count": int(row.source_review_count),
                     "source_occurrences": int(row.source_occurrences),
                     "TF-IDF Sentence Ranking": "-",
