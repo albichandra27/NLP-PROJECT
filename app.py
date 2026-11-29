@@ -415,6 +415,26 @@ def render_topic_explorer(
         st.info("Tidak ada data review pada topik ini.")
 
 
+_DEMO_BULK_REVIEWS = (
+    "Aplikasi sering gagal login dan kode OTP tidak masuk.\n"
+    "Sudah coba login ulang tapi kode OTP tetap tidak diterima.\n"
+    "Limit saya tidak bisa dipakai padahal tagihan sudah lunas.\n"
+    "Limit kredivo tiba-tiba turun tanpa alasan jelas.\n"
+    "Bunganya terasa ringan dan proses pencairannya cepat.\n"
+    "bagus\n"
+    "Resep nasi goreng pedas manis enak sekali"
+)
+
+
+def _fill_demo_manual_reviews() -> None:
+    st.session_state["manual_bulk_text"] = _DEMO_BULK_REVIEWS
+
+
+def _clear_manual_reviews() -> None:
+    st.session_state["manual_bulk_text"] = ""
+    st.session_state["manual_review_items"] = []
+
+
 def render_analyze_new_reviews(topics: pd.DataFrame, keywords: pd.DataFrame, cfg: dict) -> None:
     st.header("Analyze New Reviews")
     st.caption(
@@ -484,21 +504,8 @@ def render_analyze_new_reviews(topics: pd.DataFrame, keywords: pd.DataFrame, cfg
                 key="manual_bulk_text",
             )
             b_demo, b_clear = st.columns(2)
-            if b_demo.button("Isi Contoh Demo", key="btn_fill_demo"):
-                st.session_state["manual_bulk_text"] = (
-                    "Aplikasi sering gagal login dan kode OTP tidak masuk.\n"
-                    "Sudah coba login ulang tapi kode OTP tetap tidak diterima.\n"
-                    "Limit saya tidak bisa dipakai padahal tagihan sudah lunas.\n"
-                    "Limit kredivo tiba-tiba turun tanpa alasan jelas.\n"
-                    "Bunganya terasa ringan dan proses pencairannya cepat.\n"
-                    "bagus\n"
-                    "Resep nasi goreng pedas manis enak sekali"
-                )
-                st.rerun()
-            if b_clear.button("Bersihkan Input", key="btn_clear_manual"):
-                st.session_state["manual_bulk_text"] = ""
-                st.session_state["manual_review_items"] = []
-                st.rerun()
+            b_demo.button("Isi Contoh Demo", key="btn_fill_demo", on_click=_fill_demo_manual_reviews)
+            b_clear.button("Bersihkan Input", key="btn_clear_manual", on_click=_clear_manual_reviews)
 
         with col_single:
             single_text = st.text_area(

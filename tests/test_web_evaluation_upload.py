@@ -150,3 +150,28 @@ def test_merge_and_evaluate_uploaded_audit_passes_when_thresholds_met(tmp_path):
     assert saved_status["passed"] is True
     run_status = json.loads((out / "run_status.json").read_text(encoding="utf-8"))
     assert run_status["label_audit"]["passed"] is True
+
+
+def test_analyze_new_reviews_demo_and_clear_buttons_without_widget_error():
+    import pytest
+    from streamlit.testing.v1 import AppTest
+
+    if not (ROOT / "outputs" / "bertopic_model").exists():
+        pytest.skip("Artifact outputs/bertopic_model belum tersedia.")
+
+    at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60)
+    at.run()
+    at.sidebar.radio(key="nav_page").set_value("Analyze New Reviews")
+    at.run()
+    assert not at.exception
+
+    at.button(key="btn_fill_demo").click()
+    at.run()
+    assert not at.exception
+    assert "kode OTP tidak masuk" in str(at.text_area(key="manual_bulk_text").value)
+
+    at.button(key="btn_clear_manual").click()
+    at.run()
+    assert not at.exception
+    assert str(at.text_area(key="manual_bulk_text").value) == ""
+
