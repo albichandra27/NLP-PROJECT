@@ -1,0 +1,19 @@
+KLIK DISINI - KREDIVO TOPIC-BASED SUMMARIZATION (REVISED)
+
+1. Install Python 3.11 or 3.12.
+2. Create and activate a virtual environment.
+3. Run: python -m pip install --upgrade pip
+4. Run: pip install -r requirements.txt
+5. Windows: double-click run_windows.bat. Or run: streamlit run app.py
+6. Open Dataset Manager and upload the main dataset as CSV or XLSX. Map the review-text column and optional review ID/metadata columns.
+7. Run Jalankan Pipeline NLP from the sidebar. The pipeline creates the annotation template and benchmarks embedding candidates. Do not run the full benchmark before choosing the active dataset.
+8. For validated Accuracy/Macro-F1, fill manual_issue_category in the annotation template, set reviewed=true for completed rows, upload it, and rerun the pipeline.
+9. Inspect Perbandingan & Evaluasi Model and Pipeline Audit & Gap Analysis. The selected embedding/summarizer is provisional until the required human validation is available.
+10. Fill independent human reference summaries and human-evaluation scores before reporting ROUGE, BERTScore, or faithfulness.
+11. Download CSV artifacts from outputs/ or multi-sheet XLSX workbooks from Dataset Manager.
+
+For terminal-only pipeline execution on Windows, use run_pipeline_windows.bat after installing dependencies.
+
+See README.md and docs/AI_ENGINEERING_REVISED_PIPELINE.md for the full workflow.
+
+Important: a model selected without reviewed manual topic labels is a provisional unsupervised selection. Do not report it as an accuracy-validated winner.
