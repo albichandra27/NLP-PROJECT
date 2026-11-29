@@ -6,20 +6,18 @@ cd /d "%~dp0"
 set "VENV_PY=.venv\Scripts\python.exe"
 if exist "%VENV_PY%" (
   "%VENV_PY%" -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
-  if errorlevel 1 (
-    echo Virtual environment lama tidak valid atau memakai Python ^< 3.10. Membuat ulang .venv...
-    rmdir /s /q .venv
-  )
+  if not errorlevel 1 goto venv_ready
+  echo Virtual environment lama tidak valid atau memakai Python ^< 3.10. Membuat ulang .venv...
+  rmdir /s /q .venv
 )
 
-if not exist "%VENV_PY%" (
-  call :find_python
-  if not defined PYTHON_CMD goto python_error
-  for /f "delims=" %%V in ('%PYTHON_CMD% --version 2^>^&1') do echo Membuat .venv menggunakan %%V...
-  %PYTHON_CMD% -m venv .venv
-  if errorlevel 1 goto python_error
-)
+call :find_python
+if not defined PYTHON_CMD goto python_error
+for /f "delims=" %%V in ('%PYTHON_CMD% --version 2^>^&1') do echo Membuat .venv menggunakan %%V...
+%PYTHON_CMD% -m venv .venv
+if errorlevel 1 goto python_error
 
+:venv_ready
 if not exist .venv\Scripts\activate.bat goto python_error
 call .venv\Scripts\activate.bat
 for /f "delims=" %%V in ('python --version 2^>^&1') do echo Environment aktif: %%V

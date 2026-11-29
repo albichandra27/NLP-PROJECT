@@ -24,6 +24,19 @@ Sebelum mulai, pastikan perangkat memenuhi spesifikasi berikut:
 
 ## 2. Mulai dari Nol (Step-by-Step Setelah Clone GitHub)
 
+### Ringkasan Cepat: Harus Ngapain & Klik Apa Saja? (Windows)
+1. **Clone repo** (atau ekstrak ZIP ke folder biasa) dan buka folder `NLP_ProjectAkhir_Summarization`.
+2. **Cek spesifikasi laptop** dengan membuka CMD/PowerShell di folder tersebut lalu ketik `py -3 scripts\check_env.py` (pastikan Python `>= 3.10`, RAM `>= 8 GB`, disk kosong `>= 10 GB`).
+3. **Setup & buka aplikasi pertama kali:** di File Explorer, **klik dua kali `run_windows.bat`**.
+   - Tunggu ~4–11 menit saat unduh & pasang paket (`.venv`) sampai browser otomatis membuka `http://localhost:8501`. *(Jangan tutup jendela hitam terminal selama dashboard dipakai.)*
+4. **Di dalam dashboard Streamlit (kondisi awal masih kosong/bersih):**
+   - *(Opsional)* Klik **Dataset Manager** di sidebar kiri jika ingin mengunggah dataset CSV/XLSX lain (kalau tidak upload, otomatis memakai dataset bawaan `data/kredivo_reviews_50k.csv`).
+   - Klik tombol **Jalankan Pipeline NLP** di sidebar kiri untuk memproses data dari awal (proses pertama mengunduh model Hugging Face dan memakan waktu ±1–2 jam di CPU; pasang charger dan matikan auto-sleep laptop).
+   - Setelah selesai, klik halaman **Overview**, **Topic Explorer**, **Analyze New Reviews** (bisa klik **Isi Contoh Demo** → **Analyze Manual Reviews**), **Perbandingan & Evaluasi Model**, **Review Explorer & Data Audit**, dan **Pipeline Audit & Gap Analysis**.
+5. **Membuka ulang di hari berikutnya:** setelah `.venv` sudah terpasang, cukup **klik dua kali `run_dashboard_windows.bat`** untuk langsung membuka dashboard. *(Jika baru `git pull` dari GitHub dan ada update dependensi, baru klik `run_windows.bat` lagi.)*
+
+---
+
 ### Langkah 1 — Clone repositori
 ```bash
 git clone https://github.com/indhhryn/NLP_ProjectAkhir_Summarization.git
@@ -106,11 +119,16 @@ python scripts/check_env.py
 streamlit run app.py
 ```
 
-### Langkah 4 — Menjalankan Ulang di Sesi Berikutnya
+### Langkah 4 — Menjalankan Ulang di Sesi Berikutnya & Update dari GitHub
 Setelah `.venv` terpasang sekali, Anda tidak perlu setup ulang:
 - **Buka dashboard saja:** klik dua kali `run_dashboard_windows.bat` (Windows) atau jalankan `.venv/bin/python -m streamlit run app.py` (Linux/macOS).
 - **Jalankan pipeline NLP lewat terminal:** klik dua kali `run_pipeline_windows.bat` atau jalankan `python scripts/run_pipeline.py`.
 - **Jalankan unit test:** aktifkan `.venv`, lalu jalankan `pytest`.
+- **Saat ada update baru di GitHub (`git pull`):**
+  - `.venv/`, cache model Hugging Face, dan folder `outputs/` di laptop Anda **tidak terhapus**.
+  - Jika yang berubah hanya UI (`app.py`), langsung buka `run_dashboard_windows.bat`.
+  - Jika `requirements.txt` berubah, jalankan `run_windows.bat` (`./run_unix.sh`).
+  - Jika daftar model (`embedding_candidates`) atau parameter BERTopic/UMAP/HDBSCAN di `config.json` berubah, klik **Jalankan Pipeline NLP** untuk memperbarui hasil model.
 
 ---
 
@@ -119,7 +137,7 @@ Setelah `.venv` terpasang sekali, Anda tidak perlu setup ulang:
 1. Buka halaman **Dataset Manager** (dataset bawaan `data/kredivo_reviews_50k.csv` sudah tersedia, atau unggah dataset CSV/XLSX Anda sendiri dan petakan kolom teks/ID/metadata).
 2. Tinjau ringkasan jumlah baris awal, ulasan kosong, duplikasi ternormalisasi, dokumen unik, dan profil pujian generik. File dataset asli tidak akan ditimpa.
 3. Klik **Jalankan Pipeline NLP** pada sidebar kiri. Untuk dataset baru atau konfigurasi baru, pipeline otomatis membandingkan 5 kandidat embedding.
-   - *Catatan:* Benchmark pertama pada CPU membutuhkan waktu cukup lama karena melatih hingga 6.000 dokumen per kandidat dan mengevaluasi hingga 1.500 dokumen validation serta 1.500 dokumen test per kandidat, lalu melakukan refit model produksi pada seluruh dokumen unik informatif.
+   - *Tips sebelum menjalankan pipeline pertama kali:* pasang charger laptop, matikan auto-sleep, pastikan internet stabil untuk mengunduh model Hugging Face (~3,5–4,2 GB cache), dan tutup aplikasi berat lain bila RAM 8 GB. Benchmark pertama di CPU memakan ±1–2 jam (melatih hingga 6.000 dokumen per kandidat, mengevaluasi hingga 1.500 dokumen validation dan 1.500 dokumen test per kandidat, lalu melakukan refit model produksi pada seluruh dokumen unik informatif).
 4. Pipeline membuat `outputs/topic_annotation_template.csv`. Jika membutuhkan **Accuracy / Macro-F1 tervalidasi**, isi `manual_issue_category`, ubah `reviewed=true` pada baris yang selesai, unggah ulang melalui **Dataset Manager**, lalu jalankan pipeline ulang. Baris tanpa `reviewed=true` ditolak sebagai label emas.
 5. Pipeline membandingkan 4 metode extractive summarization pada dokumen validation yang sama dan memilih satu metode produksi berdasarkan candidate coverage, keyword coverage, diversity, topic alignment, runtime, dan exact source evidence.
 6. Buka **Perbandingan & Evaluasi Model**, **Topic Explorer**, **Analyze New Reviews**, **Review Explorer & Data Audit**, dan **Pipeline Audit & Gap Analysis** untuk memeriksa topik, kata kunci c-TF-IDF, ringkasan, `reviewId` sumber, outlier (`-1`), dan temuan audit.
