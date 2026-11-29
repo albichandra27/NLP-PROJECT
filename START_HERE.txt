@@ -1,19 +1,50 @@
-KLIK DISINI - KREDIVO TOPIC-BASED SUMMARIZATION (REVISED)
+PANDUAN CEPAT DARI NOL - KREDIVO TOPIC-BASED SUMMARIZATION
 
-1. Install Python 3.11 or 3.12.
-2. Create and activate a virtual environment.
-3. Run: python -m pip install --upgrade pip
-4. Run: pip install -r requirements.txt
-5. Windows: double-click run_windows.bat. Or run: streamlit run app.py
-6. Open Dataset Manager and upload the main dataset as CSV or XLSX. Map the review-text column and optional review ID/metadata columns.
-7. Run Jalankan Pipeline NLP from the sidebar. The pipeline creates the annotation template and benchmarks embedding candidates. Do not run the full benchmark before choosing the active dataset.
-8. For validated Accuracy/Macro-F1, fill manual_issue_category in the annotation template, set reviewed=true for completed rows, upload it, and rerun the pipeline.
-9. Inspect Perbandingan & Evaluasi Model and Pipeline Audit & Gap Analysis. The selected embedding/summarizer is provisional until the required human validation is available.
-10. Fill independent human reference summaries and human-evaluation scores before reporting ROUGE, BERTScore, or faithfulness.
-11. Download CSV artifacts from outputs/ or multi-sheet XLSX workbooks from Dataset Manager.
+0. FOLDER YANG DIPAKAI:
+   Gunakan folder utama (root) hasil clone repo ini.
+   (Abaikan folder arsip lama `Kredivo_Topic_Based_Summarization/`.)
 
-For terminal-only pipeline execution on Windows, use run_pipeline_windows.bat after installing dependencies.
+1. SPESIFIKASI MINIMAL:
+   - OS: Windows 10/11, Linux, atau macOS
+   - Python: 3.10 atau lebih baru (disarankan Python 3.11 - 3.14)
+   - RAM: minimal 8 GB (16 GB disarankan untuk benchmark embedding)
+   - Disk kosong: minimal 5 - 10 GB (untuk .venv, PyTorch, dan cache model)
+   - Internet: dibutuhkan saat setup awal & unduh model pertama kali
 
-See README.md and docs/AI_ENGINEERING_REVISED_PIPELINE.md for the full workflow.
+2. CEK SPESIFIKASI & PYTHON DI LAPTOP ANDA:
+   - Windows (PowerShell/CMD):  py -3 scripts\check_env.py
+     (atau: python scripts\check_env.py)
+   - Linux / macOS:             python3 scripts/check_env.py
+   Jika Python belum terpasang, instal Python 3.11 - 3.14 dari python.org
+   (di Windows centang "Add python.exe to PATH" dan "py launcher").
 
-Important: a model selected without reviewed manual topic labels is a provisional unsupervised selection. Do not report it as an accuracy-validated winner.
+3. SETUP & JALANKAN APLIKASI (OTOMATIS - DISARANKAN):
+   - Windows: klik dua kali `run_windows.bat`
+   - Linux / macOS: jalankan `chmod +x run_unix.sh && ./run_unix.sh`
+   Launcher otomatis mendeteksi versi Python (>= 3.10) di perangkat Anda,
+   membuat `.venv`, menginstal `requirements.txt`, lalu membuka Streamlit.
+   (Opsional: set `PYTHON_BIN` sebelum menjalankan launcher untuk memilih versi Python tertentu.)
+
+   Jika ingin setup manual dari terminal:
+     python -m venv .venv
+     # Windows PowerShell: .venv\Scripts\Activate.ps1
+     # Linux/macOS:        source .venv/bin/activate
+     python -m pip install --upgrade pip
+     pip install -r requirements.txt
+     streamlit run app.py
+
+4. JALANKAN ULANG SETELAH SETUP AWAL:
+   - Buka dashboard saja (Windows): klik dua kali `run_dashboard_windows.bat`
+   - Jalankan pipeline via terminal: klik dua kali `run_pipeline_windows.bat`
+   - Cek ulang environment aktif: `.venv\Scripts\python.exe scripts\check_env.py`
+
+5. LANGKAH DI DASHBOARD:
+   a. Buka **Dataset Manager**, unggah dataset CSV/XLSX (atau pakai dataset bawaan `data/kredivo_reviews_50k.csv`), lalu petakan kolom teks/ID/metadata.
+   b. Klik **Jalankan Pipeline NLP** di sidebar kiri. Pipeline otomatis membuat template anotasi dan benchmark 5 kandidat embedding.
+   c. Untuk Accuracy/Macro-F1 tervalidasi: isi `manual_issue_category` di template anotasi, set `reviewed=true`, unggah kembali di Dataset Manager, lalu jalankan ulang pipeline.
+   d. Periksa hasil di **Perbandingan & Evaluasi Model**, **Topic Explorer**, **Analyze New Reviews**, dan **Pipeline Audit & Gap Analysis**.
+   e. Isi ringkasan acuan manusia (`outputs/reference_summaries_template.csv`) dan skor evaluasi manusia (`outputs/human_evaluation_template.csv`) sebelum melaporkan ROUGE, BERTScore, atau faithfulness.
+   f. Unduh hasil CSV dari `outputs/` atau ekspor `.xlsx` dari **Dataset Manager**.
+
+Lihat `README.md` dan `docs/AI_ENGINEERING_REVISED_PIPELINE.md` untuk detail lengkap.
+Penting: model embedding tanpa label topik manual yang berstatus `reviewed=true` adalah seleksi provisional unsupervised dan tidak boleh diklaim sebagai pemenang akurasi tervalidasi.

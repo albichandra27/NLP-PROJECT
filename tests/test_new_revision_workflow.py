@@ -182,3 +182,49 @@ def test_manual_annotations_without_reviewed_column_are_not_accepted(tmp_path):
     assert "manual_issue_category" not in merged.columns
     assert meta["matched_documents"] == 0
     assert "reviewed wajib" in meta["warning"]
+
+
+def test_coherence_metrics_fallback_works_without_gensim(monkeypatch):
+    class FakeTopicModel:
+        def get_topics(self):
+            return {
+                0: [("login", 0.9), ("otp", 0.8), ("gagal login", 0.7)],
+                1: [("limit", 0.9), ("kredit", 0.8), ("turun", 0.7)],
+                -1: [],
+            }
+
+        def get_topic(self, topic_id):
+            return self.get_topics().get(topic_id, [])
+
+    monkeypatch.setitem(sys.modules, "gensim", None)
+    monkeypatch.setitem(sys.modules, "gensim.corpora", None)
+    monkeypatch.setitem(sys.modules, "gensim.models", None)
+
+    texts = [
+        "aplikasi gagal login terus kode otp tidak masuk",
+        "gagal login saat verifikasi otp di aplikasi",
+        "limit kredit tiba tiba turun padahal bayar lancar",
+        "limit kredit tidak bisa dipakai untuk belanja",
+    ]
+    c_v, c_npmi, diversity = embedding_benchmark._coherence_metrics(FakeTopicModel(), texts)
+    assert np.isfinite(c_v)
+    assert np.isfinite(c_npmi)
+    assert diversity == 1.0
+
+
+def test_topic_annotation_template_merges_xlsx_string_reviewed(tmp_path):
+    reviews = pd.DataFrame([
+        {"reviewId": "r1", "content": "Limit kredit turun", "issue_category": "limit_approval"},
+    ])
+    path = tmp_path / "topic_annotation_template.csv"
+    create_topic_annotation_template(reviews, path, sample_size=1, random_state=42)
+    template = pd.read_csv(path, keep_default_na=False)
+    xlsx_path = tmp_path / "annotations.xlsx"
+    template.loc[0, "manual_issue_category"] = "limit_approval"
+    template["reviewed"] = "true"
+    template.to_excel(xlsx_path, index=False)
+
+    create_topic_annotation_template(reviews, path, sample_size=1, random_state=42, annotation_path=xlsx_path)
+    merged = pd.read_csv(path, keep_default_na=False)
+    assert merged.loc[0, "manual_issue_category"] == "limit_approval"
+    assert str(merged.loc[0, "reviewed"]).casefold() == "true"

@@ -18,7 +18,7 @@ def _build_model(cfg: dict):
     except ImportError as exc:
         raise RuntimeError(
             "Komponen BERTopic belum terpasang. Aktifkan virtual environment lalu jalankan "
-            "pip install -r requirements.txt. Pastikan Python 3.10–3.12."
+            "pip install -r requirements.txt. Pastikan Python >= 3.10 terpasang."
         ) from exc
 
     # Bahasa Indonesia ditangani dengan multilingual sentence embeddings.
@@ -114,7 +114,7 @@ def fit_and_assign_topics(docs: pd.DataFrame, cfg: dict, output_dir: Path) -> tu
     validation_fraction = float(cfg.get("validation_size", 0.15))
     split_strategy = "random_group_split"
     if "first_seen_at" in informative:
-        dates = pd.to_datetime(informative["first_seen_at"], errors="coerce")
+        dates = pd.to_datetime(informative["first_seen_at"], errors="coerce", format="mixed")
         if dates.notna().mean() >= 0.80:
             # Unique normalized texts stay in exactly one split. Ordering by the
             # first observed timestamp makes the holdout represent future reviews.

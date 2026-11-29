@@ -17,7 +17,7 @@ def _build_model(cfg: dict):
     except ImportError as exc:
         raise RuntimeError(
             "Komponen BERTopic belum terpasang. Aktifkan virtual environment lalu jalankan "
-            "pip install -r requirements.txt. Pastikan Python 3.10–3.12."
+            "pip install -r requirements.txt. Pastikan Python >= 3.10 terpasang."
         ) from exc
 
     # Bahasa Indonesia ditangani dengan multilingual sentence embeddings.

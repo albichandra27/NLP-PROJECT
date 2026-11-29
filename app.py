@@ -214,7 +214,9 @@ def render_overview(
         "Setiap kalimat ringkasan diambil langsung dari ulasan asli (extractive summarization) dan terhubung ke `reviewId` sumber."
     )
     if not summaries.empty and not topics.empty:
-        summary_preview = summaries.merge(
+        summary_preview = summaries.drop(
+            columns=["topic_label", "total_source_reviews"], errors="ignore"
+        ).merge(
             topics[["topic_id", "topic_label", "total_source_reviews"]], on="topic_id", how="left"
         )
         summary_preview = summary_preview[summary_preview["model"] == winner]
@@ -1116,7 +1118,7 @@ def render_dataset_manager() -> None:
                     if id_col_choice != "(buat ID otomatis)":
                         mapping["reviewId"] = id_col_choice
                     mapping.update(optional_mapping)
-                    cfg["dataset_path"] = str(destination.relative_to(PROJECT_ROOT))
+                    cfg["dataset_path"] = destination.relative_to(PROJECT_ROOT).as_posix()
                     cfg["text_column"] = "content"
                     cfg["id_column"] = "reviewId" if "reviewId" in mapping else None
                     cfg["column_mapping"] = mapping
@@ -1170,7 +1172,7 @@ def render_dataset_manager() -> None:
                     DATA_DIR.mkdir(parents=True, exist_ok=True)
                     ann_path = DATA_DIR / "manual_topic_annotations.csv"
                     ann.to_csv(ann_path, index=False, encoding="utf-8-sig")
-                    cfg["manual_annotation_path"] = str(ann_path.relative_to(PROJECT_ROOT))
+                    cfg["manual_annotation_path"] = ann_path.relative_to(PROJECT_ROOT).as_posix()
                     save_config(cfg)
                     st.success("Anotasi disimpan. Jalankan ulang pipeline dan benchmark embedding agar Accuracy/Macro-F1 dihitung dari label manual.")
                     st.rerun()

@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kredivo-topic-summarization"
+version = "1.0.0"
+description = "Topic-Based, Evidence-Grounded Multi-Document Extractive Summarization for Indonesian customer reviews"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "bertopic>=0.16.4",
+  "sentence-transformers>=3.0.0",
+  "streamlit>=1.35.0",
+  "pandas>=2.2",
+  "numpy>=1.26",
+  "scikit-learn>=1.5",
+  "networkx>=3.2",
+  "rouge-score>=0.1.2",
+  "plotly>=5.20",
+  "umap-learn>=0.5.7",
+  "hdbscan>=0.8.40",
+  "safetensors>=0.4.5",
+  "pyyaml>=6.0",
+  "pyarrow>=17.0.0",
+  "openpyxl>=3.1",
+  "bert-score>=0.3.13",
+  "gensim>=4.3.3,<5; python_version < '3.14'",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+

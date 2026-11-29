@@ -1,118 +1,212 @@
 # Kredivo Topic-Based Summarization
 
-Streamlit application for Indonesian customer-review analysis using BERTopic, c-TF-IDF, and multi-document extractive summarization.
+Aplikasi Streamlit untuk analisis ulasan pelanggan Kredivo berbahasa Indonesia menggunakan **BERTopic**, **c-TF-IDF**, dan **multi-document extractive summarization** berbasis bukti (`reviewId` traceability).
 
-## Main capabilities
+> **Penting untuk anggota tim:** gunakan folder utama (root) repositori ini (`app.py`, `run_windows.bat`, `run_unix.sh`). Folder `Kredivo_Topic_Based_Summarization/` hanya arsip versi awal.
 
-- Upload the main dataset as CSV or XLSX and map the review-text and review-ID columns.
-- Run data-quality audit, normalized duplicate detection, and source-ID preservation.
-- Cluster informative reviews with BERTopic.
-- Extract topic keywords with c-TF-IDF.
-- Align candidate sentences to their assigned topic before summarization.
-- Compare TF-IDF Ranking, TextRank, TextRank + MMR, and Semantic TextRank + MMR.
-- Compare five sentence-embedding architectures for BERTopic.
-- Keep one selected embedding model and one selected summarizer in the production pipeline.
-- Trace each extracted summary sentence to its original review IDs.
-- Evaluate topics and summaries with task-appropriate metrics.
-- Record detected pipeline gaps and add manual pipeline findings in the dashboard.
-- Export NLP results, model evaluation, and pipeline audits as multi-sheet XLSX workbooks; download the active source dataset in its original CSV/XLSX format.
+---
 
-## Recommended environment
+## 1. Spesifikasi Perangkat & Prasyarat
 
-- Python 3.11 or 3.12
-- Windows 10/11, Linux, or macOS
-- 8 GB RAM minimum; 16 GB RAM recommended for embedding benchmarks
-- GPU is optional. CPU execution is supported but slower.
+Sebelum mulai, pastikan perangkat memenuhi spesifikasi berikut:
 
-## Installation
+| Komponen | Minimum | Disarankan |
+|---|---|---|
+| **Sistem Operasi** | Windows 10/11, Linux, atau macOS | Windows 10/11, macOS, atau Ubuntu/Linux modern |
+| **Python** | **3.10 atau lebih baru** | **3.11 – 3.14** (launcher otomatis menyesuaikan versi Python yang terpasang) |
+| **Git** | Git terpasang (atau unduh ZIP dari GitHub) | Git CLI |
+| **RAM** | **8 GB** | **16 GB** (lebih nyaman untuk benchmark 5 model embedding) |
+| **Ruang Disk Kosong** | **5 GB** | **10 GB** (untuk `.venv`, PyTorch, cache model Hugging Face, dan hasil `outputs/`) |
+| **GPU** | Tidak wajib (CPU didukung penuh) | Opsional (NVIDIA CUDA jika PyTorch CUDA terpasang) |
+| **Internet** | Diperlukan saat setup pertama & unduhan model | Bisa offline setelah paket & model tersimpan di cache lokal |
 
+---
+
+## 2. Mulai dari Nol (Step-by-Step Setelah Clone GitHub)
+
+### Langkah 1 — Clone repositori
 ```bash
-python -m venv .venv
-# Windows PowerShell
-.venv\Scripts\Activate.ps1
-# Linux/macOS
-source .venv/bin/activate
-
-python -m pip install --upgrade pip
-pip install -r requirements.txt
+git clone https://github.com/indhhryn/NLP_ProjectAkhir_Summarization.git
+cd NLP_ProjectAkhir_Summarization
 ```
 
-## Run the application
+### Langkah 2 — Cek spesifikasi laptop & versi Python
 
+**Cara termudah (1 perintah — tanpa perlu install library apa pun):**
+
+- **Windows (PowerShell / CMD):**
+  ```powershell
+  py -3 scripts\check_env.py
+  ```
+  *(jika perintah `py` tidak ada, gunakan `python scripts\check_env.py`)*
+- **Linux / macOS:**
+  ```bash
+  python3 scripts/check_env.py
+  ```
+
+Script di atas langsung memeriksa versi Python, RAM, sisa disk, GPU, file proyek (`config.json`, `data/kredivo_reviews_50k.csv`), serta status paket.
+
+**Cek manual (opsional, misalnya jika Python belum terpasang):**
+- **Windows PowerShell:**
+  ```powershell
+  py -0p                                                              # daftar versi Python terpasang
+  python --version                                                    # versi Python default
+  [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB, 1)  # total RAM (GB)
+  Get-PSDrive D, C | Select-Object Name, @{N='FreeGB';E={[math]::Round($_.Free/1GB,1)}}
+  ```
+- **Linux / macOS:**
+  ```bash
+  python3 --version
+  free -h        # cek RAM (Linux); macOS: sysctl -n hw.memsize
+  df -h .        # cek sisa disk folder proyek
+  ```
+- Jika Python belum terpasang, unduh dari [python.org](https://www.python.org/downloads/) (versi 3.11–3.14). **Di Windows, centang *"Add python.exe to PATH"* dan *"Install py launcher"*** saat instalasi.
+
+### Langkah 3 — Setup & Jalankan Aplikasi
+
+#### Opsi A — Otomatis (Disarankan)
+- **Windows:** klik dua kali `run_windows.bat` (atau jalankan `.\run_windows.bat` dari terminal).
+- **Linux / macOS:**
+  ```bash
+  chmod +x run_unix.sh
+  ./run_unix.sh
+  ```
+
+Launcher otomatis akan:
+1. Mendeteksi interpreter Python `>= 3.10` yang tersedia di laptop Anda (prioritas `3.15` → `3.10`, lalu `py -3` / `python` / `python3`).
+2. Membuat virtual environment lokal `.venv` (atau membuat ulang otomatis jika `.venv` rusak / memakai Python `< 3.10`).
+3. Menginstal semua dependensi dari `requirements.txt` sesuai versi Python Anda (`gensim` otomatis dilewati pada Python `>= 3.14` karena sudah digantikan fallback koherensi bawaan).
+4. Membuka dashboard Streamlit di browser (`http://localhost:8501`).
+
+> **Opsional:** jika ingin memaksa versi Python tertentu, set variabel lingkungan `PYTHON_BIN` sebelum menjalankan launcher.
+> Contoh Windows CMD: `set PYTHON_BIN=py -3.12 && run_windows.bat`
+> Contoh Linux/macOS: `PYTHON_BIN=python3.12 ./run_unix.sh`
+
+#### Opsi B — Setup Manual via Terminal
 ```bash
+# 1. Buat virtual environment (.venv) dengan Python 3.10+ yang tersedia
+#    Windows: py -3 -m venv .venv   (atau: python -m venv .venv)
+#    Linux/macOS: python3 -m venv .venv
+python -m venv .venv
+
+# 2. Aktifkan virtual environment
+#    Windows PowerShell:
+.venv\Scripts\Activate.ps1
+#    Windows CMD:
+#    .venv\Scripts\activate.bat
+#    Linux/macOS:
+#    source .venv/bin/activate
+
+# 3. Instal dependensi
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+
+# 4. Cek ulang environment & jalankan dashboard
+python scripts/check_env.py
 streamlit run app.py
 ```
 
-On Windows, double-click `run_windows.bat` to create the virtual environment, install dependencies, and open the dashboard. The launcher does not start a long benchmark automatically, so you can upload and select your own dataset first. Use `run_pipeline_windows.bat` only when you want to run the pipeline from the terminal. `run_dashboard_windows.bat` starts the dashboard when the virtual environment is already installed.
+### Langkah 4 — Menjalankan Ulang di Sesi Berikutnya
+Setelah `.venv` terpasang sekali, Anda tidak perlu setup ulang:
+- **Buka dashboard saja:** klik dua kali `run_dashboard_windows.bat` (Windows) atau jalankan `.venv/bin/python -m streamlit run app.py` (Linux/macOS).
+- **Jalankan pipeline NLP lewat terminal:** klik dua kali `run_pipeline_windows.bat` atau jalankan `python scripts/run_pipeline.py`.
+- **Jalankan unit test:** aktifkan `.venv`, lalu jalankan `pytest`.
 
-## Workflow
+---
 
-1. Open **Dataset Manager**.
-2. Upload a CSV or XLSX file and map the review-text column, optional review-ID column, and available metadata columns.
-3. Review the initial row count, empty reviews, normalized duplicates, unique documents, and generic-praise profile. The original dataset file is not overwritten.
-4. Run **Jalankan Pipeline NLP** from the sidebar. For a new or changed dataset, the pipeline automatically benchmarks the five embedding candidates. Use the sidebar checkbox only when you intentionally want to force a new embedding benchmark.
-5. The first pipeline run creates `topic_annotation_template.csv`. If validated Accuracy/Macro-F1 is required, annotate `manual_issue_category`, set `reviewed=true` on every completed row, and upload the completed CSV/XLSX file through Dataset Manager. Rows without `reviewed=true` are not accepted as gold labels. Run the pipeline again to calculate manual-label metrics and select the embedding architecture with supervised evidence.
-6. The pipeline compares the four extractive summarizers on the same validation documents and selects one method using candidate coverage, keyword coverage, diversity, topic alignment, runtime, and exact source evidence. This is a quality proxy, not Accuracy. It reports holdout test results without using test to select the winner.
-7. Review **Perbandingan & Evaluasi Model** for embedding and summarizer comparisons, then inspect topics, keywords, summaries, source review IDs, outliers, and **Pipeline Audit & Gap Analysis**.
-8. Fill `reference_summaries_template.csv` with independent human-written reference summaries to calculate ROUGE and BERTScore. Complete `human_evaluation_template.csv` for faithfulness, relevance, coherence, non-redundancy, and topic alignment.
-9. Open **Dataset Manager** to download the active dataset or export NLP results, model evaluation, and pipeline audit workbooks in XLSX format. Individual pipeline artifacts remain available as CSV files in `outputs/`.
+## 3. Alur Kerja di Dashboard (Apa yang Harus Dilakukan Setelah Aplikasi Terbuka)
 
-The first embedding benchmark can take a long time on CPU. It fits up to 6,000 training documents per candidate and evaluates up to 1,500 validation and 1,500 test documents per candidate. The selected architecture is then refitted on all informative unique documents for production.
+1. Buka halaman **Dataset Manager** (dataset bawaan `data/kredivo_reviews_50k.csv` sudah tersedia, atau unggah dataset CSV/XLSX Anda sendiri dan petakan kolom teks/ID/metadata).
+2. Tinjau ringkasan jumlah baris awal, ulasan kosong, duplikasi ternormalisasi, dokumen unik, dan profil pujian generik. File dataset asli tidak akan ditimpa.
+3. Klik **Jalankan Pipeline NLP** pada sidebar kiri. Untuk dataset baru atau konfigurasi baru, pipeline otomatis membandingkan 5 kandidat embedding.
+   - *Catatan:* Benchmark pertama pada CPU membutuhkan waktu cukup lama karena melatih hingga 6.000 dokumen per kandidat dan mengevaluasi hingga 1.500 dokumen validation serta 1.500 dokumen test per kandidat, lalu melakukan refit model produksi pada seluruh dokumen unik informatif.
+4. Pipeline membuat `outputs/topic_annotation_template.csv`. Jika membutuhkan **Accuracy / Macro-F1 tervalidasi**, isi `manual_issue_category`, ubah `reviewed=true` pada baris yang selesai, unggah ulang melalui **Dataset Manager**, lalu jalankan pipeline ulang. Baris tanpa `reviewed=true` ditolak sebagai label emas.
+5. Pipeline membandingkan 4 metode extractive summarization pada dokumen validation yang sama dan memilih satu metode produksi berdasarkan candidate coverage, keyword coverage, diversity, topic alignment, runtime, dan exact source evidence.
+6. Buka **Perbandingan & Evaluasi Model**, **Topic Explorer**, **Analyze New Reviews**, **Review Explorer & Data Audit**, dan **Pipeline Audit & Gap Analysis** untuk memeriksa topik, kata kunci c-TF-IDF, ringkasan, `reviewId` sumber, outlier (`-1`), dan temuan audit.
+7. Untuk menghitung **ROUGE** dan **BERTScore**, isi `outputs/reference_summaries_template.csv` dengan ringkasan acuan tulisan manusia berdasarkan `outputs/reference_examples.csv`, lalu jalankan ulang pipeline. Lengkapi juga `outputs/human_evaluation_template.csv` untuk penilaian kualitas semantik dan faithfulness oleh manusia.
+8. Unduh hasil per file CSV di folder `outputs/` atau ekspor workbook Excel (`.xlsx`) multi-sheet dari **Dataset Manager**.
 
-## Evaluation policy
+---
 
-### Topic modeling and embedding architectures
+## 4. Fitur Utama Sistem
 
-- Accuracy, Precision, Recall, Macro-F1, and Weighted-F1 are calculated from a frozen-embedding + Linear SVM classification experiment when reviewed `manual_issue_category` labels exist.
-- Weak-label Accuracy/Macro-F1 from CSV `issue_category` are displayed separately after excluding `general_satisfaction`; these scores are exploratory only and do not choose the winning model.
-- ARI, NMI, and V-measure compare BERTopic clusters with manually reviewed labels.
-- C_V, C_NPMI, topic diversity, document coverage, outlier rate, silhouette, and processing time describe unsupervised topic quality.
-- Existing `issue_category`, `sentiment`, and `severity_level` values are treated as weak labels until they pass manual audit.
+- Upload dataset CSV/XLSX serta pemetaan kolom teks review, ID review, dan metadata opsional.
+- Audit kualitas data, deteksi duplikasi ternormalisasi, serta pelacakan `reviewId` dan varian teks asli.
+- Topic clustering pada ulasan informatif dengan BERTopic + ekstraksi kata kunci c-TF-IDF.
+- Sentence-level topic alignment sebelum pemilihan kalimat ringkasan.
+- Perbandingan 4 metode extractive summarization (`TF-IDF Sentence Ranking`, `TextRank`, `TextRank + MMR`, `Semantic TextRank + MMR`) dan 5 arsitektur sentence embedding.
+- Pencatatan gap pipeline otomatis & form temuan manual pada dashboard.
+- Ekspor workbook XLSX multi-sheet untuk hasil NLP, evaluasi model, dan audit pipeline.
+
+---
+
+## 5. Kebijakan Evaluasi & Safeguard Dataset
+
+### Topic modeling & embedding architectures
+- Accuracy, Precision, Recall, Macro-F1, dan Weighted-F1 dihitung menggunakan eksperimen *frozen-embedding + Linear SVM* hanya ketika label manual `manual_issue_category` yang berstatus `reviewed=true` tersedia.
+- Weak-label Accuracy/Macro-F1 dari kolom CSV `issue_category` (setelah mengeluarkan `general_satisfaction`) ditampilkan terpisah hanya sebagai eksplorasi dan **tidak** menentukan pemenang model.
+- ARI, NMI, dan V-measure membandingkan cluster BERTopic dengan label manual; C_V, C_NPMI, topic diversity, document coverage, outlier rate, silhouette, dan waktu proses mengukur kualitas topik unsupervised.
 
 ### Summarization methods
+- ROUGE-1, ROUGE-2, ROUGE-L, dan BERTScore F1 dibandingkan terhadap ringkasan acuan manusia.
+- Candidate coverage, keyword coverage, topic alignment, redundancy, compression ratio, dan runtime dilaporkan sebagai metrik pendukung; faithfulness tetap memerlukan tinjauan manusia.
 
-- ROUGE-1, ROUGE-2, ROUGE-L, and BERTScore F1 compare predictions with human-written reference summaries.
-- Candidate coverage, keyword coverage, topic alignment, redundancy, compression ratio, and runtime are reported as supporting metrics.
-- Faithfulness and topic consistency require human review and source verification.
-- Classification Accuracy is not used as a summarization metric.
+### Safeguard data
+- Teks dideduplikasi berdasarkan bentuk ternormalisasi untuk fitting model, sementara seluruh `reviewId`, varian persis, dan `duplicate_count` tetap disimpan.
+- Grup duplikat tidak boleh lintas partisi train, validation, dan test; jika kolom tanggal memadai, split bersifat kronologis (70% train / 15% validation / 15% test).
+- Model produksi di-refit pada seluruh dokumen unik informatif setelah seleksi pada validation selesai.
+- Outlier BERTopic (`topic_id = -1`) tetap dipertahankan sebagai outlier, sedangkan pujian generik (`topic_id = -2`) dihitung pada overview namun dikecualikan dari clustering topik.
 
-## Dataset-specific safeguards
+---
 
-- Reviews are deduplicated by normalized text for model fitting, while original review IDs, exact text variants, and duplicate counts remain available for traceability.
-- Duplicate groups do not cross train, validation, and test splits.
-- If usable dates exist, the evaluation split is chronological: 70% train, 15% validation, and 15% test.
-- The final production BERTopic model is refit on all informative unique documents after model selection.
-- BERTopic outliers (`topic_id = -1`) remain visible and are not forced into a topic.
-- Generic praise is counted in overview statistics but excluded from topic discovery and summary candidates.
+## 6. File Output Penting (`outputs/`)
 
-## Important output files
-
-| File | Purpose |
+| File | Fungsi |
 |---|---|
-| `data_quality_report.json/.md` | Dataset profile and quality checks |
-| `unique_documents.csv` | Deduplicated documents with source mapping |
-| `embedding_model_comparison_validation.csv` | Embedding benchmark on validation |
-| `embedding_model_comparison_test.csv` | Embedding benchmark on holdout test |
-| `embedding_model_selection.json` | Selected embedding model, validation-only selection status, and scoring weights |
-| `embedding_model_failures.csv` | Candidate embedding models that could not be loaded or evaluated |
-| `evaluation_document_topic_assignments.csv` | Holdout assignments for evaluation |
-| `document_topic_assignments.csv` | Production assignments after full-corpus refit |
-| `topics.csv` | Production topic summary |
-| `topic_keywords_ctfidf.csv` | c-TF-IDF keywords |
-| `validation_model_comparison.csv` | Summarizer selection on validation |
-| `test_model_comparison.csv` | Summarizer report on holdout test |
-| `model_selection.json` | One selected production summarizer |
-| `summary_sources.csv` | Extracted sentences and original review IDs |
-| `summaries.csv` | Production topic summaries |
-| `evaluation_comparison.csv` | ROUGE, BERTScore, and supporting evaluation metrics |
-| `human_evaluation_template.csv` | Human summary quality scoring sheet |
-| `pipeline_gap_report.csv` | Automatically detected pipeline gaps |
-| `pipeline_gap_notes.csv` | Additional user-recorded pipeline findings |
-| `run_status.json` | Latest run metadata |
+| `data_quality_report.json/.md` | Profil dataset dan audit kualitas awal |
+| `unique_documents.csv` | Dokumen unik ternormalisasi beserta pemetaan `reviewId` |
+| `embedding_model_comparison_validation.csv` | Hasil benchmark 5 kandidat embedding pada validation |
+| `embedding_model_comparison_test.csv` | Laporan holdout test untuk kandidat embedding |
+| `embedding_model_selection.json` | Embedding terpilih, status seleksi, dan bobot skor |
+| `embedding_model_failures.csv` | Kandidat embedding yang gagal dimuat/dievaluasi |
+| `evaluation_document_topic_assignments.csv` | Assignment holdout split untuk evaluasi |
+| `document_topic_assignments.csv` | Assignment produksi setelah refit full-corpus |
+| `topics.csv` | Ringkasan daftar topik produksi |
+| `topic_keywords_ctfidf.csv` | Kata kunci c-TF-IDF per topik |
+| `validation_model_comparison.csv` | Seleksi summarizer pada validation split |
+| `test_model_comparison.csv` | Laporan summarizer pada holdout test split |
+| `model_selection.json` | Satu metode summarizer produksi terpilih |
+| `summary_sources.csv` | Kalimat terpilih beserta `reviewId` sumbernya |
+| `summaries.csv` | Ringkasan ekstraktif produksi per topik |
+| `evaluation_comparison.csv` | Perbandingan ROUGE, BERTScore, dan metrik pendukung |
+| `human_evaluation_template.csv` | Lembar penilaian kualitas ringkasan oleh manusia |
+| `pipeline_gap_report.csv` | Hasil deteksi gap pipeline otomatis |
+| `pipeline_gap_notes.csv` | Catatan gap tambahan dari pengguna |
+| `run_status.json` | Metadata eksekusi pipeline terbaru |
 
-## Notes
+---
 
-- The first embedding benchmark without manual labels produces a **provisional unsupervised selection**, not a validated accuracy winner. Weak-label Accuracy is shown separately and is not used as ground truth.
-- ROUGE and BERTScore remain unavailable until human reference summaries are filled in.
-- The XLSX exports are convenience workbooks; CSV artifacts in `outputs/` remain the reproducible machine-readable source files.
-- The full BERTopic model benchmark is computationally intensive. The default benchmark fits up to 6,000 training documents per candidate and evaluates up to 1,500 validation and 1,500 test documents. The production model then uses the full informative unique corpus.
+## 7. Troubleshooting Umum
+
+- **`Python >= 3.10 tidak ditemukan` saat menjalankan `run_windows.bat`:**
+  Instal Python 3.11–3.14 dari [python.org](https://www.python.org/downloads/) dan centang *Add python.exe to PATH* + *py launcher*. Jika Python sudah terpasang di lokasi khusus, jalankan `set PYTHON_BIN="C:\path\to\python.exe"` lalu `run_windows.bat`.
+- **PowerShell memblokir `.venv\Scripts\Activate.ps1`:**
+  Jalankan perintah berikut pada sesi PowerShell saat ini sebelum aktivasi:
+  ```powershell
+  Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+  .venv\Scripts\Activate.ps1
+  ```
+- **Pengguna Python 3.14 & `gensim`:**
+  Tidak perlu instal Visual Studio Build Tools. `requirements.txt` otomatis melewati `gensim` pada Python `>= 3.14`, dan perhitungan `c_v` / `c_npmi` ditangani oleh implementasi bawaan di `src/kredivo_project/embedding_benchmark.py`.
+- **Proses benchmark embedding terlalu berat / RAM terbatas:**
+  Sesuaikan `embedding_benchmark_max_fit_docs` (misal ke `3000`) atau `max_fit_docs` di `config.json` jika perangkat memiliki RAM mepet 8 GB.
+- **Unduhan model Hugging Face gagal:**
+  Pastikan koneksi internet aktif pada eksekusi pertama dan ruang disk kosong minimal 5–10 GB. Setelah unduhan pertama selesai, model tersimpan di cache Hugging Face dan dapat dijalankan offline.
+
+---
+
+## 8. Catatan Penting Evaluasi
+
+- Pemilihan model embedding pertama tanpa label manual berstatus **provisional unsupervised selection**, bukan pemenang akurasi tervalidasi.
+- ROUGE dan BERTScore tidak ditampilkan sebelum `reference_summaries_template.csv` diisi manusia secara independen.
+- Ekspor `.xlsx` merupakan workbook praktis untuk pelaporan; artifact `.csv` di `outputs/` tetap menjadi sumber mesin yang reproducible.

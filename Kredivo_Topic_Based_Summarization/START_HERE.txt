@@ -1,7 +1,7 @@
 MULAI DARI SINI — KREdivo TOPIC SUMMARIZER
 
 1. Ekstrak ZIP ini ke folder biasa.
-2. Pastikan Python 3.11 atau 3.12 dan koneksi internet tersedia.
+2. Pastikan Python 3.10 atau lebih baru (disarankan 3.11 - 3.14) dan koneksi internet tersedia. Launcher menyesuaikan versi Python otomatis.
 3. Windows: klik dua kali run_windows.bat.
    Linux/macOS: jalankan ./run_unix.sh.
 4. Pertama kali, script memasang library dan mengunduh model embedding multilingual.

@@ -208,7 +208,7 @@ def build_quality_report(reviews: pd.DataFrame, docs: pd.DataFrame) -> dict:
         report["evidence_span_note"] = "Pencocokan substring literal hanya pemeriksaan awal, bukan validasi semantik."
 
     if "at" in reviews:
-        dates = pd.to_datetime(reviews["at"], errors="coerce")
+        dates = pd.to_datetime(reviews["at"], errors="coerce", format="mixed")
         report["date_valid_count"] = int(dates.notna().sum())
         report["date_min"] = dates.min().isoformat() if dates.notna().any() else None
         report["date_max"] = dates.max().isoformat() if dates.notna().any() else None

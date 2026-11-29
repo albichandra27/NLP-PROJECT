@@ -46,7 +46,7 @@ def _split_indices(docs: pd.DataFrame, cfg: dict) -> tuple[np.ndarray, np.ndarra
     n = len(docs)
     rng = np.random.default_rng(int(cfg.get("random_state", 42)))
     if "first_seen_at" in docs:
-        dates = pd.to_datetime(docs["first_seen_at"], errors="coerce")
+        dates = pd.to_datetime(docs["first_seen_at"], errors="coerce", format="mixed")
         if dates.notna().mean() >= 0.80:
             values = dates.fillna(dates.median()).astype("int64").to_numpy()
             order = np.argsort(values, kind="stable")
@@ -67,6 +67,90 @@ def _split_indices(docs: pd.DataFrame, cfg: dict) -> tuple[np.ndarray, np.ndarra
     return train_idx, val_idx, test_idx, strategy
 
 
+def _window_cooccurrence(tokenized: list[list[str]], vocab: set[str], window_size: int) -> tuple[int, dict[str, set[int]]]:
+    """Count sliding-window appearances for unigram and bigram topic terms."""
+    term_windows: dict[str, set[int]] = {term: set() for term in vocab}
+    has_multiword = any(" " in term for term in vocab)
+    window_id = 0
+    for tokens in tokenized:
+        if not tokens:
+            continue
+        if len(tokens) <= window_size:
+            windows = [tokens]
+        else:
+            windows = [tokens[i:i + window_size] for i in range(len(tokens) - window_size + 1)]
+        for win in windows:
+            seen = set(win)
+            if has_multiword:
+                seen.update(f"{win[i]} {win[i + 1]}" for i in range(len(win) - 1))
+            for term in seen & vocab:
+                term_windows[term].add(window_id)
+            window_id += 1
+    return window_id, term_windows
+
+
+def _npmi(term_a: str, term_b: str, term_windows: dict[str, set[int]], total_windows: int, eps: float = 1e-12) -> float:
+    import math
+    if total_windows <= 0:
+        return 0.0
+    win_a = term_windows.get(term_a, set())
+    win_b = term_windows.get(term_b, set())
+    p_a = len(win_a) / total_windows
+    p_b = len(win_b) / total_windows
+    p_ab = len(win_a & win_b) / total_windows
+    denom = -math.log(p_ab + eps)
+    if denom == 0.0:
+        return 0.0
+    return float(math.log((p_ab + eps) / (p_a * p_b + eps)) / denom)
+
+
+def _fallback_coherence_metrics(topic_words: list[list[str]], tokenized: list[list[str]]) -> tuple[float, float]:
+    """Dependency-free C_V and C_NPMI coherence for environments without gensim (e.g. Python 3.14+)."""
+    vocab = {word for words in topic_words for word in words}
+    if not vocab or not tokenized:
+        return float("nan"), float("nan")
+
+    n_npmi, win_npmi = _window_cooccurrence(tokenized, vocab, window_size=10)
+    n_cv, win_cv = _window_cooccurrence(tokenized, vocab, window_size=110)
+
+    npmi_scores: list[float] = []
+    cv_scores: list[float] = []
+    for words in topic_words:
+        present_npmi = [w for w in words if win_npmi.get(w)]
+        if len(present_npmi) >= 2 and n_npmi > 0:
+            pair_vals = [
+                _npmi(present_npmi[i], present_npmi[j], win_npmi, n_npmi)
+                for i in range(len(present_npmi))
+                for j in range(i + 1, len(present_npmi))
+            ]
+            if pair_vals:
+                npmi_scores.append(float(np.mean(pair_vals)))
+
+        present_cv = [w for w in words if win_cv.get(w)]
+        if len(present_cv) >= 2 and n_cv > 0:
+            m = len(present_cv)
+            mat = np.ones((m, m), dtype=float)
+            for i in range(m):
+                for j in range(i + 1, m):
+                    val = _npmi(present_cv[i], present_cv[j], win_cv, n_cv)
+                    mat[i, j] = val
+                    mat[j, i] = val
+            topic_vec = mat.sum(axis=0)
+            topic_norm = float(np.linalg.norm(topic_vec))
+            if topic_norm > 0:
+                word_sims = []
+                for i in range(m):
+                    w_norm = float(np.linalg.norm(mat[i]))
+                    if w_norm > 0:
+                        word_sims.append(float(np.dot(mat[i], topic_vec) / (w_norm * topic_norm)))
+                if word_sims:
+                    cv_scores.append(float(np.mean(word_sims)))
+
+    cv = float(np.mean(cv_scores)) if cv_scores else float("nan")
+    npmi = float(np.mean(npmi_scores)) if npmi_scores else float("nan")
+    return cv, npmi
+
+
 def _coherence_metrics(model, validation_texts: list[str]) -> tuple[float, float, float]:
     topic_words = []
     for topic_id in sorted(set(model.get_topics()) - {-1}):
@@ -78,19 +162,30 @@ def _coherence_metrics(model, validation_texts: list[str]) -> tuple[float, float
         return float("nan"), float("nan"), 0.0
     all_words = [word for topic in topic_words for word in topic]
     diversity = len(set(all_words)) / max(1, len(all_words))
+
+    tokenized = [tokenize_id(text, remove_stopwords=True) for text in validation_texts]
+    tokenized = [tokens for tokens in tokenized if tokens]
+    if not tokenized:
+        return float("nan"), float("nan"), float(diversity)
+
+    cv, npmi = float("nan"), float("nan")
     try:
         from gensim.corpora import Dictionary
         from gensim.models import CoherenceModel
-        tokenized = [tokenize_id(text, remove_stopwords=True) for text in validation_texts]
-        tokenized = [tokens for tokens in tokenized if tokens]
         dictionary = Dictionary(tokenized)
-        if not tokenized or len(dictionary) == 0:
-            return float("nan"), float("nan"), float(diversity)
-        cv = CoherenceModel(topics=topic_words, texts=tokenized, dictionary=dictionary, coherence="c_v").get_coherence()
-        npmi = CoherenceModel(topics=topic_words, texts=tokenized, dictionary=dictionary, coherence="c_npmi").get_coherence()
-        return float(cv), float(npmi), float(diversity)
+        if len(dictionary) > 0:
+            cv = float(CoherenceModel(topics=topic_words, texts=tokenized, dictionary=dictionary, coherence="c_v").get_coherence())
+            npmi = float(CoherenceModel(topics=topic_words, texts=tokenized, dictionary=dictionary, coherence="c_npmi").get_coherence())
     except Exception:
-        return float("nan"), float("nan"), float(diversity)
+        pass
+
+    if not (np.isfinite(cv) and np.isfinite(npmi)):
+        fb_cv, fb_npmi = _fallback_coherence_metrics(topic_words, tokenized)
+        if not np.isfinite(cv):
+            cv = fb_cv
+        if not np.isfinite(npmi):
+            npmi = fb_npmi
+    return float(cv), float(npmi), float(diversity)
 
 
 def _label_metrics(
@@ -397,7 +492,9 @@ def create_topic_annotation_template(
         if col not in template:
             template[col] = ""
         template[col] = template[col].fillna("").astype(str)
-    template["reviewed"] = template.get("reviewed", False)
+    template["reviewed"] = pd.Series(
+        template.get("reviewed", False), index=template.index
+    ).astype(str).str.strip().str.casefold().isin({"true", "1", "yes", "y", "ya"})
     if template["manual_issue_category"].astype(str).str.strip().ne("").any():
         template.loc[template["manual_issue_category"].astype(str).str.strip().ne(""), "reviewed"] = True
 
@@ -418,11 +515,12 @@ def create_topic_annotation_template(
                 if col not in old:
                     continue
                 mapped = template[key].astype(str).map(old[col].to_dict())
+                mask = mapped.notna() & mapped.astype(str).str.strip().ne("")
                 if col == "reviewed":
-                    mask = mapped.notna() & mapped.astype(str).str.strip().ne("")
+                    parsed_bool = mapped.loc[mask].astype(str).str.strip().str.casefold().isin({"true", "1", "yes", "y", "ya"})
+                    template.loc[mask, col] = parsed_bool.to_numpy()
                 else:
-                    mask = mapped.notna() & mapped.astype(str).str.strip().ne("")
-                template.loc[mask, col] = mapped.loc[mask].values
+                    template.loc[mask, col] = mapped.loc[mask].astype(str).to_numpy()
         except Exception:
             return
 

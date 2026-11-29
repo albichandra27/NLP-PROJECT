@@ -214,7 +214,7 @@ def test_human_eval_sheet_contains_prediction_and_invalidates_stale_scores(tmp_p
     assert human["prediction"].str.len().gt(0).all()
     assert human["reference_summary"].str.len().gt(0).all()
     assert human["output_fingerprint"].str.len().eq(64).all()
-    human.loc[0, "groundedness_1_to_5"] = 5
+    human.loc[0, "groundedness_1_to_5"] = "5"
     human.loc[0, "reviewer"] = "R1"
     human.to_csv(human_path, index=False)
 

@@ -59,7 +59,7 @@ Hal yang perlu diperhatikan:
 Disarankan:
 
 - Windows 10/11 atau Linux/macOS.
-- Python **3.11 atau 3.12**.
+- Python **3.10 atau lebih baru** (disarankan **3.11–3.14**; launcher mendeteksi versi Python secara otomatis).
 - RAM 8 GB minimum; 16 GB lebih nyaman.
 - Ruang kosong beberapa GB untuk library, cache model multilingual, dan hasil.
 - Koneksi internet pada eksekusi pertama untuk mengunduh package dan model sentence-transformer. Setelah model ada di cache lokal, proses model dapat dijalankan kembali secara offline.
@@ -68,7 +68,7 @@ Disarankan:
 ### Cara termudah di Windows
 
 1. Ekstrak seluruh ZIP ke folder biasa (jangan menjalankan langsung dari dalam ZIP).
-2. Pastikan Python 3.11 atau 3.12 terpasang dan perintah `py` tersedia.
+2. Pastikan Python >= 3.10 terpasang (launcher otomatis mencari Python yang tersedia, atau set `PYTHON_BIN` jika ingin memilih versi tertentu).
 3. Klik dua kali `run_windows.bat`.
 4. Script membuat virtual environment `.venv`, memasang dependensi, menjalankan pipeline, lalu membuka Streamlit.
 5. Buka alamat lokal yang ditampilkan di terminal (biasanya `http://localhost:8501`). Jangan tutup jendela terminal selama dashboard dipakai.
@@ -77,7 +77,7 @@ Disarankan:
 
 ```powershell
 cd Kredivo_Topic_Based_Summarization
-py -3.11 -m venv .venv
+py -3 -m venv .venv   # atau: python -m venv .venv
 .venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 pip install -r requirements.txt
