@@ -176,19 +176,55 @@ def test_analyze_new_reviews_demo_and_clear_buttons_without_widget_error():
     assert str(at.text_area(key="manual_bulk_text").value) == ""
 
 
-def test_demo_100_csv_upload_and_cached_compare_flow():
+def test_full_dataset_cache_roundtrip_and_demo_button(tmp_path):
+    import hashlib
     import pytest
     from streamlit.testing.v1 import AppTest
-    from kredivo_project.inference import validate_and_prepare_uploaded_csv
+    from kredivo_project.inference import (
+        build_demo_cache_key,
+        load_analysis_cache,
+        save_analysis_cache,
+    )
 
-    demo_csv = ROOT / "data" / "kredivo_reviews_demo_100.csv"
-    assert demo_csv.exists()
-    prepared, meta = validate_and_prepare_uploaded_csv(demo_csv)
-    assert len(prepared) == 100
-    assert meta["total_csv_rows"] == 100
+    model_dir = tmp_path / "bertopic_model"
+    model_dir.mkdir()
+    (model_dir / "topics.json").write_text("{}", encoding="utf-8")
+    cfg = {"embedding_model": "test-emb", "selected_model": "TextRank + MMR"}
+    key = build_demo_cache_key("abc123", model_dir, cfg, 0.42, 5, 0.72)
 
-    if not (ROOT / "outputs" / "bertopic_model").exists():
-        pytest.skip("Artifact outputs/bertopic_model belum tersedia.")
+    sample_analysis = {
+        "status": "completed",
+        "counts": {
+            "total_input": 10, "valid_reviews": 10, "invalid_reviews": 0,
+            "unique_documents": 8, "duplicate_extra_rows": 2, "generic_praise_reviews": 1,
+            "informative_reviews": 9, "assigned_reviews": 8, "outlier_reviews": 1,
+            "detected_topics": 1,
+        },
+        "invalid_reviews": pd.DataFrame(columns=["reviewId", "content", "invalid_reason"]),
+        "reviews_assigned": pd.DataFrame([{"reviewId": "r1", "content": "otp gagal", "topic_id": 0, "topic_label": "otp", "topic_similarity": 0.8, "topic_status": "assigned", "topic_keywords": "otp", "is_generic_praise": False}]),
+        "unique_documents": pd.DataFrame([{"doc_id": "d1", "content": "otp gagal", "topic_id": 0, "duplicate_count": 1, "source_review_count": 1, "is_generic_praise": False}]),
+        "topic_overview": pd.DataFrame([{"topic_id": 0, "topic_label": "otp", "keywords": "otp", "review_count": 8, "unique_documents": 8, "candidate_sentences": 2, "summarization_status": "summarized"}]),
+        "summaries": pd.DataFrame([{"topic_id": 0, "model": "TextRank + MMR", "summary": "Otp gagal.", "selected_sentence_count": 1, "summary_word_count": 2}]),
+        "summary_sources": pd.DataFrame([{"topic_id": 0, "model": "TextRank + MMR", "rank": 1, "sentence_id": "s1", "sentence": "Otp gagal.", "source_review_ids": "[\"r1\"]", "source_review_count": 1, "source_occurrences": 1, "method_score": 0.5}]),
+        "metrics_by_topic": {0: {"TextRank + MMR": {"keyword_coverage": 0.5}}},
+        "topic_summary_status": {0: {"can_summarize": True, "status": "summarized"}},
+        "similarity_threshold": 0.42,
+        "uses_cosine_fallback": True,
+    }
+    cache_out = tmp_path / "outputs"
+    save_analysis_cache(sample_analysis, cache_out, key)
+    loaded = load_analysis_cache(cache_out, key)
+    assert loaded is not None
+    assert loaded["counts"]["total_input"] == 10
+    assert 0 in loaded["metrics_by_topic"]
+    assert loaded["topic_summary_status"][0]["can_summarize"] is True
+
+    # Parameter change invalidates cache.
+    other_key = build_demo_cache_key("abc123", model_dir, cfg, 0.50, 5, 0.72)
+    assert load_analysis_cache(cache_out, other_key) is None
+
+    if not ((ROOT / "outputs" / "bertopic_model").exists() and (ROOT / "outputs" / "demo_full_meta.json").exists()):
+        pytest.skip("Cache demo penuh 50k belum tersedia.")
 
     at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=120)
     at.run()
@@ -199,18 +235,17 @@ def test_demo_100_csv_upload_and_cached_compare_flow():
     at.button(key="btn_analyze_demo_csv").click()
     at.run()
     assert not at.exception
-    # Metric[0] is Total Input = '100', Metric[4] is Topik Terdeteksi (> 0).
     metric_vals = [m.value for m in at.metric]
-    assert metric_vals[0] == "100"
-    assert int(str(metric_vals[4]).replace(",", "")) >= 2
+    assert metric_vals[0] == "50,148"
+    assert metric_vals[1] == "50,067"
 
     at.sidebar.radio(key="nav_page").set_value("Perbandingan & Evaluasi Model")
     at.run()
     assert not at.exception
-    # Clearing chosen_models must still keep Section 4 (ROUGE) accessible.
     at.multiselect(key="cmp_models").set_value([])
     at.run()
     assert not at.exception
     assert any("Evaluasi Ilmiah Eksperimen" in str(sh.value) for sh in at.subheader)
+
 
 

@@ -4,6 +4,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from .preprocessing import topic_text
+from .topic_labeling import enrich_topic_labels
 
 
 def _build_model(cfg: dict):
@@ -221,8 +222,7 @@ def fit_and_assign_topics(docs: pd.DataFrame, cfg: dict, output_dir: Path) -> tu
         train_documents=("topic_split", lambda s: int((s == "train").sum())),
     )
     topics = counts.merge(info, on="topic_id", how="left").merge(keywords[["topic_id", "keywords"]], on="topic_id", how="left")
-    topics["topic_label"] = topics["keywords"].fillna("").replace("", "Topik tanpa kata kunci")
-    topics.loc[topics["topic_id"] == -1, "topic_label"] = "Outlier / belum terkelompok"
+    topics = enrich_topic_labels(topics)
     topics = topics.sort_values(["total_source_reviews", "unique_documents"], ascending=False)
 
     if bool(cfg.get("save_topic_model", True)):
@@ -288,8 +288,7 @@ def fit_full_corpus_topics(docs: pd.DataFrame, cfg: dict, output_dir: Path):
         production_documents=("doc_id", "nunique"),
     )
     topics = topics.merge(info, on="topic_id", how="left").merge(keywords[["topic_id", "keywords"]], on="topic_id", how="left")
-    topics["topic_label"] = topics["keywords"].fillna("").replace("", "Topik tanpa kata kunci")
-    topics.loc[topics["topic_id"] == -1, "topic_label"] = "Outlier / belum terkelompok"
+    topics = enrich_topic_labels(topics)
     topics = topics.sort_values(["total_source_reviews", "unique_documents"], ascending=False)
 
     if bool(cfg.get("save_topic_model", True)):

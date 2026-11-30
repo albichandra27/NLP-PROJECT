@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import inspect
 import json
 import html
@@ -24,14 +25,18 @@ from kredivo_project.explorer import (
 )
 from kredivo_project.inference import (
     analyze_new_reviews,
+    build_demo_cache_key,
+    load_analysis_cache,
     load_inference_bundle,
     parse_manual_reviews,
+    save_analysis_cache,
     validate_and_prepare_uploaded_csv,
     read_uploaded_table,
 )
 from kredivo_project.pipeline import run_pipeline
 from kredivo_project.summarization import MODEL_NAMES, clean_display_sentence
 from kredivo_project.preprocessing import document_key, is_generic_praise
+from kredivo_project.topic_labeling import classify_topic_kind
 from kredivo_project.pipeline_audit import append_pipeline_gap_note
 from kredivo_project.exporting import build_xlsx_bytes
 from kredivo_project.evaluation import merge_uploaded_reference_summaries, reevaluate_from_saved_outputs
@@ -198,6 +203,97 @@ def _render_source_evidence_list(
             st.caption("Tidak ada bukti yang cocok dengan filter severity yang dipilih.")
 
 
+def _ensure_topic_kind_series(df: pd.DataFrame) -> pd.Series:
+    """Resolve `topic_kind` ('substantive' / 'praise_reaction' / 'outlier') cleanly."""
+    if df.empty:
+        return pd.Series(dtype=str)
+    if "topic_kind" in df.columns:
+        raw = df["topic_kind"].astype(str).str.strip()
+        if raw.isin({"substantive", "praise_reaction", "outlier"}).any():
+            return raw.where(raw.isin({"substantive", "praise_reaction", "outlier"}), "substantive")
+    kw_col = "keywords" if "keywords" in df.columns else ("topic_keywords" if "topic_keywords" in df.columns else None)
+    return pd.Series(
+        [
+            classify_topic_kind(str(getattr(r, kw_col, "") if kw_col else ""), int(r.topic_id))
+            for r in df.itertuples(index=False)
+        ],
+        index=df.index,
+    )
+
+
+def _filter_topics_for_focus(df: pd.DataFrame, focus_substantive: bool, keep_outlier: bool = False) -> pd.DataFrame:
+    """Optionally hide pure praise/reaction clusters while keeping substantive topics."""
+    if df.empty or not focus_substantive:
+        return df
+    kinds = _ensure_topic_kind_series(df)
+    tids = pd.to_numeric(df["topic_id"], errors="coerce").fillna(-1).astype(int)
+    mask = (kinds == "substantive") & (tids >= 0)
+    if keep_outlier:
+        mask = mask | (tids == -1)
+    filtered = df[mask].copy()
+    return filtered if not filtered.empty else df
+
+
+_TOPIC_SORT_MODES = [
+    "Review Terbanyak (Nomor #1, #2, ...)",
+    "ID Topik BERTopic (Berurutan 0, 1, 2, ...)",
+]
+
+
+def _sort_and_rank_topics(
+    df: pd.DataFrame,
+    sort_mode: str = _TOPIC_SORT_MODES[0],
+    count_col: str = "total_source_reviews",
+    prioritize_substantive: bool = False,
+) -> pd.DataFrame:
+    """Sort topic rows consistently and attach sequential `display_no` (1..N) for positive topics."""
+    if df is None or df.empty:
+        return df
+    out = df.copy()
+    tids = pd.to_numeric(out["topic_id"], errors="coerce").fillna(-1).astype(int)
+    out["_sort_tid"] = tids
+    out["_sort_neg"] = (tids < 0).astype(int)
+    counts = (
+        pd.to_numeric(out[count_col], errors="coerce").fillna(0)
+        if count_col in out.columns
+        else pd.Series(0, index=out.index)
+    )
+    out["_sort_count"] = counts
+
+    by_id = str(sort_mode).startswith("ID Topik")
+    if prioritize_substantive:
+        out["_sort_sub"] = (_ensure_topic_kind_series(out) != "substantive").astype(int)
+        sort_cols = ["_sort_neg", "_sort_sub", "_sort_tid"] if by_id else ["_sort_neg", "_sort_sub", "_sort_count", "_sort_tid"]
+        ascending = [True, True, True] if by_id else [True, True, False, True]
+    else:
+        sort_cols = ["_sort_neg", "_sort_tid"] if by_id else ["_sort_neg", "_sort_count", "_sort_tid"]
+        ascending = [True, True] if by_id else [True, False, True]
+
+    out = out.sort_values(sort_cols, ascending=ascending, kind="mergesort").reset_index(drop=True)
+    ranks: list[int | None] = []
+    pos_idx = 0
+    for tid in out["_sort_tid"].tolist():
+        if int(tid) >= 0:
+            pos_idx += 1
+            ranks.append(pos_idx)
+        else:
+            ranks.append(None)
+    out["display_no"] = ranks
+    return out.drop(columns=[c for c in ("_sort_tid", "_sort_neg", "_sort_count", "_sort_sub") if c in out.columns])
+
+
+def _format_topic_choice(row, count_col: str = "total_source_reviews", unit_label: str = "review") -> str:
+    tid = int(row.topic_id)
+    cnt = int(getattr(row, count_col, 0))
+    if tid == -1:
+        return f"⚠️ Outlier (ID -1) — {row.topic_label} ({cnt:,} {unit_label})"
+    if tid == -2:
+        return f"Pujian Generik (ID -2) — {row.topic_label} ({cnt:,} {unit_label})"
+    rank_val = getattr(row, "display_no", None)
+    rank_prefix = f"#{int(rank_val)} — " if rank_val is not None and not pd.isna(rank_val) else ""
+    return f"{rank_prefix}{row.topic_label} (ID {tid} · {cnt:,} {unit_label})"
+
+
 def render_overview(
     status: dict,
     quality: dict,
@@ -229,19 +325,49 @@ def render_overview(
 
     st.subheader("Distribusi Topik Dominan (Dataset Utama)")
     regular_topics = topics[topics["topic_id"].astype(int) >= 0].copy()
+    focus_overview = False
+    sort_overview = _TOPIC_SORT_MODES[0]
     if not regular_topics.empty:
+        kinds_series = _ensure_topic_kind_series(regular_topics)
+        praise_count = int((kinds_series == "praise_reaction").sum())
+        col_ov_focus, col_ov_sort = st.columns([1.45, 1.0])
+        if praise_count > 0:
+            focus_overview = col_ov_focus.checkbox(
+                "Fokus Topik Isu & Fitur (sembunyikan klaster apresiasi/pujian umum)",
+                value=True,
+                key="overview_focus_substantive_topics",
+                help="Menyembunyikan klaster reaksi pujian seperti 'bagus', 'mantap', 'jos', atau 'terima kasih' agar grafik dan ringkasan fokus ke topik produk serta keluhan.",
+            )
+            if focus_overview:
+                regular_topics = _filter_topics_for_focus(regular_topics, focus_substantive=True)
+                col_ov_focus.caption(
+                    f"Menampilkan **{len(regular_topics):,} topik isu & fitur utama** ({praise_count:,} klaster apresiasi umum disembunyikan)."
+                )
+        sort_overview = col_ov_sort.selectbox(
+            "Urutkan topik",
+            _TOPIC_SORT_MODES,
+            key="overview_topic_sort",
+        )
+        regular_topics = _sort_and_rank_topics(regular_topics, sort_overview, count_col="total_source_reviews")
         display_topics = regular_topics.head(15).copy()
         display_topics["topic_name_short"] = display_topics.apply(
-            lambda r: f"Topik {int(r['topic_id'])}: {str(r['topic_label'])[:55]}", axis=1
+            lambda r: f"#{int(r['display_no'])} {str(r['topic_label'])[:48]} (ID {int(r['topic_id'])})", axis=1
+        )
+        chart_ordered = display_topics.iloc[::-1].copy()
+        chart_title = (
+            "Top 15 Topik Terbesar (Urut #1–#15)"
+            if not sort_overview.startswith("ID Topik")
+            else "15 Topik Pertama (Urut ID Topik)"
         )
         fig = px.bar(
-            display_topics.sort_values("total_source_reviews"),
+            chart_ordered,
             x="total_source_reviews",
             y="topic_name_short",
             orientation="h",
             text="total_source_reviews",
-            title="Jumlah Ulasan Sumber per Topik (Top 15 Topik Terbesar)",
+            title=chart_title,
         )
+        fig.update_yaxes(categoryorder="array", categoryarray=chart_ordered["topic_name_short"].tolist())
         fig.update_layout(yaxis_title="Topik BERTopic", xaxis_title="Jumlah ulasan sumber", height=520)
         fig.update_traces(textposition="outside")
         st.plotly_chart(fig, **_W_PLOTLY)
@@ -262,13 +388,20 @@ def render_overview(
     )
     if not summaries.empty and not topics.empty:
         summary_preview = summaries.drop(
-            columns=["topic_label", "total_source_reviews"], errors="ignore"
+            columns=["topic_label", "topic_kind", "total_source_reviews"], errors="ignore"
         ).merge(
-            topics[["topic_id", "topic_label", "total_source_reviews"]], on="topic_id", how="left"
+            topics[[c for c in ["topic_id", "topic_label", "topic_kind", "total_source_reviews"] if c in topics.columns]],
+            on="topic_id",
+            how="left",
         )
         summary_preview = summary_preview[summary_preview["model"] == winner]
+        if focus_overview:
+            summary_preview = _filter_topics_for_focus(summary_preview, focus_substantive=True)
+        summary_preview = _sort_and_rank_topics(summary_preview, sort_overview, count_col="total_source_reviews")
+        summary_preview = summary_preview.rename(columns={"display_no": "no"})
+        preview_cols = [c for c in ["no", "topic_label", "topic_id", "model", "summary", "total_source_reviews"] if c in summary_preview.columns]
         st.dataframe(
-            summary_preview[["topic_id", "topic_label", "model", "summary", "total_source_reviews"]],
+            summary_preview[preview_cols],
             **_W_DATAFRAME,
             hide_index=True,
         )
@@ -291,14 +424,30 @@ def render_topic_explorer(
         return
 
     topic_options = topics.copy()
-    topic_options["_sort_group"] = topic_options["topic_id"].astype(int).map(lambda x: 0 if x >= 0 else 1)
-    topic_options = topic_options.sort_values(["_sort_group", "total_source_reviews"], ascending=[True, False])
+    topic_kinds_all = _ensure_topic_kind_series(topic_options)
+    praise_in_explorer = int(((topic_kinds_all == "praise_reaction") & (topic_options["topic_id"].astype(int) >= 0)).sum())
+    col_ex_focus, col_ex_sort = st.columns([1.45, 1.0])
+    if praise_in_explorer > 0:
+        focus_explorer = col_ex_focus.checkbox(
+            "Fokus Topik Isu & Fitur (sembunyikan klaster apresiasi/pujian umum)",
+            value=True,
+            key="explorer_focus_substantive_topics",
+            help="Matikan centang jika ingin menelusuri klaster apresiasi umum seperti 'bagus', 'mantap', atau 'terima kasih'.",
+        )
+        if focus_explorer:
+            topic_options = _filter_topics_for_focus(topic_options, focus_substantive=True, keep_outlier=True)
 
-    label_by_id = {}
-    for r in topic_options.itertuples(index=False):
-        tid = int(r.topic_id)
-        prefix = "⚠️ Outlier (-1)" if tid == -1 else f"Topik {tid}"
-        label_by_id[tid] = f"{prefix} — {r.topic_label} ({int(r.total_source_reviews):,} review)"
+    sort_explorer = col_ex_sort.selectbox(
+        "Urutkan daftar topik",
+        _TOPIC_SORT_MODES,
+        key="explorer_topic_sort",
+    )
+    topic_options = _sort_and_rank_topics(topic_options, sort_explorer, count_col="total_source_reviews")
+
+    label_by_id = {
+        int(r.topic_id): _format_topic_choice(r, count_col="total_source_reviews", unit_label="review")
+        for r in topic_options.itertuples(index=False)
+    }
 
     selected_id = st.selectbox(
         "Pilih Topik (termasuk Outlier -1)",
@@ -308,6 +457,9 @@ def render_topic_explorer(
     )
 
     meta = topic_options[topic_options["topic_id"].astype(int) == int(selected_id)].iloc[0]
+    if int(selected_id) >= 0:
+        rank_txt = f"#{int(meta['display_no'])} — " if pd.notna(meta.get("display_no")) else ""
+        st.subheader(f"{rank_txt}{meta['topic_label']} (ID Topik: {selected_id})")
     c1, c2, c3, c4, c5 = st.columns(5)
     c1.metric("Total Review", f"{int(meta['total_source_reviews']):,}")
     c2.metric("Dokumen Unik", f"{int(meta['unique_documents']):,}")
@@ -585,30 +737,39 @@ def render_analyze_new_reviews(topics: pd.DataFrame, keywords: pd.DataFrame, cfg
             "Kolom **`reviewId`** opsional (dibuatkan ID sesi otomatis jika tidak ada). "
             "Kolom tambahan (`score`, `at`, `sentiment`, `issue_category`) dipertahankan jika tersedia."
         )
-        demo_csv_path = DATA_DIR / "kredivo_reviews_demo_100.csv"
+        demo_csv_path = resolve_path(cfg.get("dataset_path", "data/kredivo_reviews_50k.csv"))
+        if not demo_csv_path.exists():
+            demo_csv_path = DATA_DIR / "kredivo_reviews_50k.csv"
         if demo_csv_path.exists():
             d_run, d_dl = st.columns([1.4, 1.0])
-            if d_run.button("Muat & Analisis Sample Demo (100 Review)", type="primary", **_W_BUTTON, key="btn_analyze_demo_csv"):
-                with st.spinner("Memproses 100 review demo melalui BERTopic & model terpilih..."):
-                    demo_df, _ = validate_and_prepare_uploaded_csv(demo_csv_path)
-                    result = analyze_new_reviews(
-                        demo_df,
-                        model_bundle,
-                        topics_df=topics,
-                        keywords_df=keywords,
-                        cfg=cfg,
-                        min_similarity=sim_threshold,
-                        summary_sentences=new_n_sentences,
-                        mmr_lambda=new_mmr_lambda,
+            if d_run.button(f"Muat & Analisis Seluruh Dataset ({demo_csv_path.name})", type="primary", **_W_BUTTON, key="btn_analyze_demo_csv"):
+                with st.spinner(f"Memuat & menganalisis seluruh dataset ({demo_csv_path.name}) melalui BERTopic & model terpilih..."):
+                    ds_hash = hashlib.sha256(demo_csv_path.read_bytes()).hexdigest()
+                    expected_key = build_demo_cache_key(
+                        ds_hash, model_dir, cfg, sim_threshold, new_n_sentences, new_mmr_lambda
                     )
+                    result = load_analysis_cache(OUTPUT_DIR, expected_key)
+                    if result is None:
+                        demo_df, _ = validate_and_prepare_uploaded_csv(demo_csv_path)
+                        result = analyze_new_reviews(
+                            demo_df,
+                            model_bundle,
+                            topics_df=topics,
+                            keywords_df=keywords,
+                            cfg=cfg,
+                            min_similarity=sim_threshold,
+                            summary_sentences=new_n_sentences,
+                            mmr_lambda=new_mmr_lambda,
+                        )
+                        save_analysis_cache(result, OUTPUT_DIR, expected_key)
                 st.session_state["new_review_analysis"] = result
-                st.session_state["new_review_source_label"] = "Sample Demo Cepat (kredivo_reviews_demo_100.csv)"
+                st.session_state["new_review_source_label"] = f"Seluruh Dataset ({demo_csv_path.name})"
             d_dl.download_button(
-                "Unduh CSV Demo (100 Review)",
+                f"Unduh Dataset Penuh ({demo_csv_path.name})",
                 demo_csv_path.read_bytes(),
-                file_name="kredivo_reviews_demo_100.csv",
-                mime="text/csv",
-                key="dl_demo_csv_100",
+                file_name=demo_csv_path.name,
+                mime="text/csv" if demo_csv_path.suffix.casefold() == ".csv" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                key="dl_demo_csv_full",
                 **_W_DOWNLOAD,
             )
         uploaded_file = st.file_uploader("Pilih file CSV/XLSX ulasan", type=["csv", "xlsx"], key="new_reviews_csv_uploader")
@@ -629,16 +790,22 @@ def render_analyze_new_reviews(topics: pd.DataFrame, keywords: pd.DataFrame, cfg
 
                 if st.button("Analyze Uploaded Dataset", type="primary", **_W_BUTTON, key="btn_analyze_csv"):
                     with st.spinner("Memproses seluruh dataset melalui BERTopic & model terpilih..."):
-                        result = analyze_new_reviews(
-                            prepared_df,
-                            model_bundle,
-                            topics_df=topics,
-                            keywords_df=keywords,
-                            cfg=cfg,
-                            min_similarity=sim_threshold,
-                            summary_sentences=new_n_sentences,
-                            mmr_lambda=new_mmr_lambda,
+                        up_hash = hashlib.sha256(uploaded_file.getvalue()).hexdigest()
+                        expected_key = build_demo_cache_key(
+                            up_hash, model_dir, cfg, sim_threshold, new_n_sentences, new_mmr_lambda
                         )
+                        result = load_analysis_cache(OUTPUT_DIR, expected_key)
+                        if result is None:
+                            result = analyze_new_reviews(
+                                prepared_df,
+                                model_bundle,
+                                topics_df=topics,
+                                keywords_df=keywords,
+                                cfg=cfg,
+                                min_similarity=sim_threshold,
+                                summary_sentences=new_n_sentences,
+                                mmr_lambda=new_mmr_lambda,
+                            )
                     st.session_state["new_review_analysis"] = result
                     st.session_state["new_review_source_label"] = f"Upload Dataset ({uploaded_file.name})"
             except Exception as exc:
@@ -676,21 +843,66 @@ def render_analyze_new_reviews(topics: pd.DataFrame, keywords: pd.DataFrame, cfg
         return
 
     overview_df = analysis["topic_overview"]
+    filtered_overview_df = overview_df
     if not overview_df.empty:
+        ov_pos = overview_df[overview_df["topic_id"].astype(int) >= 0]
+        ov_kinds = _ensure_topic_kind_series(ov_pos) if not ov_pos.empty else pd.Series(dtype=str)
+        ov_praise_count = int((ov_kinds == "praise_reaction").sum()) if not ov_kinds.empty else 0
+        ov_sub_count = int((ov_kinds == "substantive").sum()) if not ov_kinds.empty else 0
+        col_nw_focus, col_nw_sort = st.columns([1.45, 1.0])
+        if ov_praise_count > 0 and ov_sub_count > 0:
+            focus_new = col_nw_focus.checkbox(
+                "Fokus Topik Isu & Fitur (sembunyikan klaster apresiasi/pujian umum)",
+                value=True,
+                key="new_analysis_focus_substantive_topics",
+            )
+            if focus_new:
+                tids_ov = pd.to_numeric(overview_df["topic_id"], errors="coerce").fillna(-1).astype(int)
+                kinds_ov = _ensure_topic_kind_series(overview_df)
+                filtered_overview_df = overview_df[(tids_ov < 0) | (kinds_ov == "substantive")].copy()
+                col_nw_focus.caption(f"Menampilkan **{ov_sub_count} topik isu & fitur utama** ({ov_praise_count} klaster apresiasi umum disembunyikan).")
+        sort_new = col_nw_sort.selectbox(
+            "Urutkan topik",
+            _TOPIC_SORT_MODES,
+            key="new_analysis_topic_sort",
+        )
+        filtered_overview_df = _sort_and_rank_topics(filtered_overview_df, sort_new, count_col="review_count")
+        table_overview_df = filtered_overview_df.copy()
+        table_overview_df["no"] = table_overview_df["display_no"].map(lambda v: "-" if pd.isna(v) else int(v))
+        ov_show_cols = [c for c in ["no", "topic_label", "topic_id", "review_count", "unique_documents", "candidate_sentences", "summarization_status", "keywords"] if c in table_overview_df.columns]
+
         c_tbl, c_chart = st.columns([1.2, 1.0])
         with c_tbl:
             st.markdown("**Ringkasan Distribusi Topik pada Input Baru**")
-            st.dataframe(overview_df, **_W_DATAFRAME, hide_index=True)
+            st.dataframe(table_overview_df[ov_show_cols], **_W_DATAFRAME, hide_index=True)
         with c_chart:
+            chart_pos = filtered_overview_df[filtered_overview_df["topic_id"].astype(int) >= 0]
+            chart_base = chart_pos if not chart_pos.empty else filtered_overview_df
+            chart_df = chart_base.head(15).copy()
+            chart_df["chart_label"] = chart_df.apply(
+                lambda r: (
+                    f"#{int(r['display_no'])} {str(r['topic_label'])[:42]} (ID {int(r['topic_id'])})"
+                    if pd.notna(r.get("display_no"))
+                    else f"{r['topic_label']} (ID {int(r['topic_id'])})"
+                ),
+                axis=1,
+            )
+            chart_ordered = chart_df.iloc[::-1].copy()
+            chart_title = (
+                f"Top {len(chart_df)} Topik Terbesar (Urut #1–#{len(chart_df)})"
+                if not sort_new.startswith("ID Topik")
+                else "Jumlah Review per Topik (Urut ID Topik)"
+            )
             fig_new = px.bar(
-                overview_df.sort_values("review_count"),
+                chart_ordered,
                 x="review_count",
-                y="topic_label",
+                y="chart_label",
                 orientation="h",
                 text="review_count",
-                title="Jumlah Review per Topik (Input Baru)",
+                title=chart_title,
             )
-            fig_new.update_layout(yaxis_title="Topik", xaxis_title="Jumlah Review", height=320)
+            fig_new.update_yaxes(categoryorder="array", categoryarray=chart_ordered["chart_label"].tolist())
+            fig_new.update_layout(yaxis_title="Topik", xaxis_title="Jumlah Review", height=380 if len(chart_df) > 8 else 320)
             st.plotly_chart(fig_new, **_W_PLOTLY)
 
     # Per-topic extractive summaries & source traceability
@@ -700,16 +912,34 @@ def render_analyze_new_reviews(topics: pd.DataFrame, keywords: pd.DataFrame, cfg
     sources_df = analysis["summary_sources"]
     topic_status = analysis["topic_summary_status"]
 
-    positive_topics = overview_df[overview_df["topic_id"] >= 0] if not overview_df.empty else pd.DataFrame()
+    positive_topics = filtered_overview_df[filtered_overview_df["topic_id"] >= 0] if not filtered_overview_df.empty else pd.DataFrame()
     if positive_topics.empty:
         st.info("Tidak ada review yang masuk ke topik reguler (`topic_id >= 0`). Periksa bagian Outlier atau Pujian Generik di bawah.")
     else:
-        for trow in positive_topics.itertuples(index=False):
+        render_topics = positive_topics
+        if len(positive_topics) > 15:
+            st.caption(f"Terdeteksi **{len(positive_topics)} topik**. Menampilkan 12 topik teratas sesuai urutan agar halaman tetap responsif, atau pilih topik tertentu di bawah:")
+            topic_choices = {
+                int(r.topic_id): _format_topic_choice(r, count_col="review_count", unit_label="review")
+                for r in positive_topics.itertuples(index=False)
+            }
+            chosen_new_tid = st.selectbox(
+                "Filter 1 topik spesifik (opsional)",
+                [None] + list(topic_choices.keys()),
+                format_func=lambda x: "Tampilkan 12 Topik Teratas" if x is None else topic_choices[x],
+                key="new_analysis_topic_filter",
+            )
+            if chosen_new_tid is not None:
+                render_topics = positive_topics[positive_topics["topic_id"].astype(int) == int(chosen_new_tid)]
+            else:
+                render_topics = positive_topics.head(12)
+
+        for idx, trow in enumerate(render_topics.itertuples(index=False)):
             tid = int(trow.topic_id)
             tstat = topic_status.get(tid, {})
             with st.expander(
-                f"Topik {tid} — {trow.topic_label} ({int(trow.review_count)} review / {int(trow.unique_documents)} dokumen unik)",
-                expanded=True,
+                f"{_format_topic_choice(trow, count_col='review_count', unit_label='review')} · {int(trow.unique_documents):,} dokumen unik",
+                expanded=(len(render_topics) <= 8 or idx < 2),
             ):
                 if trow.keywords:
                     st.markdown(f"**Kata kunci c-TF-IDF (model BERTopic):** `{trow.keywords}`")
@@ -719,7 +949,7 @@ def render_analyze_new_reviews(topics: pd.DataFrame, keywords: pd.DataFrame, cfg
                     st.info(tstat.get("reason", "Jumlah dokumen belum mencukupi untuk multi-document extractive summarization."))
                     st.markdown("**Review yang terpetakan ke topik ini:**")
                     st.dataframe(
-                        topic_reviews[[c for c in ["reviewId", "content", "topic_similarity"] if c in topic_reviews]],
+                        topic_reviews[[c for c in ["reviewId", "content", "topic_similarity"] if c in topic_reviews]].head(200),
                         **_W_DATAFRAME,
                         hide_index=True,
                     )
@@ -747,17 +977,19 @@ def render_analyze_new_reviews(topics: pd.DataFrame, keywords: pd.DataFrame, cfg
     # Outliers and generic praise breakdown
     excluded_reviews = reviews_assigned[reviews_assigned["topic_id"] < 0]
     if not excluded_reviews.empty:
-        with st.expander(f"Review Tidak Masuk Topik: Outlier (-1) & Pujian Generik (-2) ({len(excluded_reviews)} review)", expanded=True):
+        with st.expander(f"Review Tidak Masuk Topik: Outlier (-1) & Pujian Generik (-2) ({len(excluded_reviews):,} review)", expanded=len(excluded_reviews) <= 200):
             st.caption(
                 "Review Outlier (-1) tidak cocok dengan topik mana pun di atas ambang similarity, sedangkan Pujian Generik (-2) dikecualikan karena tidak membawa informasi topikal."
             )
+            if len(excluded_reviews) > 500:
+                st.caption(f"Menampilkan 500 dari {len(excluded_reviews):,} baris pertama.")
             st.dataframe(
-                excluded_reviews[[c for c in ["reviewId", "content", "topic_id", "topic_label", "topic_similarity", "topic_status"] if c in excluded_reviews]],
+                excluded_reviews[[c for c in ["reviewId", "content", "topic_id", "topic_label", "topic_similarity", "topic_status"] if c in excluded_reviews]].head(500),
                 **_W_DATAFRAME,
                 hide_index=True,
             )
 
-    with st.expander("Tabel Lengkap Hasil Pemrosesan per reviewId", expanded=False):
+    with st.expander(f"Tabel Lengkap Hasil Pemrosesan per reviewId ({len(reviews_assigned):,} review)", expanded=False):
         display_cols = [
             c
             for c in [
@@ -766,7 +998,9 @@ def render_analyze_new_reviews(topics: pd.DataFrame, keywords: pd.DataFrame, cfg
             ]
             if c in reviews_assigned.columns
         ]
-        st.dataframe(reviews_assigned[display_cols], **_W_DATAFRAME, hide_index=True)
+        if len(reviews_assigned) > 500:
+            st.caption(f"Menampilkan 500 dari {len(reviews_assigned):,} baris pertama (seluruh data tetap dipakai pada perbandingan & statistik).")
+        st.dataframe(reviews_assigned[display_cols].head(500), **_W_DATAFRAME, hide_index=True)
 
 
 def render_compare_models(
@@ -899,12 +1133,19 @@ def render_compare_models(
 
         if source_mode == "Dataset Utama (Pipeline Kredivo)":
             assignments = read_csv("document_topic_assignments.csv")
-            regular_topics = topics[topics["topic_id"].astype(int) >= 0].sort_values("total_source_reviews", ascending=False)
+            regular_topics = topics[topics["topic_id"].astype(int) >= 0].copy()
+            if not regular_topics.empty:
+                regular_topics = _sort_and_rank_topics(
+                    regular_topics,
+                    _TOPIC_SORT_MODES[0],
+                    count_col="total_source_reviews",
+                    prioritize_substantive=True,
+                )
             if regular_topics.empty or assignments.empty:
                 st.warning("Data dokumen topik belum tersedia. Jalankan pipeline terlebih dahulu.")
                 return
             label_map = {
-                int(r.topic_id): f"Topik {int(r.topic_id)} — {r.topic_label} ({int(r.total_source_reviews):,} review)"
+                int(r.topic_id): _format_topic_choice(r, count_col="total_source_reviews", unit_label="review")
                 for r in regular_topics.itertuples(index=False)
             }
             selected_topic_id = st.selectbox("Pilih topik", list(label_map), format_func=lambda x: label_map[x], key="cmp_main_topic")
@@ -916,9 +1157,14 @@ def render_compare_models(
         else:
             overview = new_analysis["topic_overview"]
             summarizable_ids = [tid for tid, s in new_analysis["topic_summary_status"].items() if s.get("can_summarize")]
-            sub_topics = overview[overview["topic_id"].isin(summarizable_ids)]
+            sub_topics = _sort_and_rank_topics(
+                overview[overview["topic_id"].isin(summarizable_ids)],
+                _TOPIC_SORT_MODES[0],
+                count_col="review_count",
+                prioritize_substantive=True,
+            )
             label_map = {
-                int(r.topic_id): f"Topik {int(r.topic_id)} — {r.topic_label} ({int(r.review_count)} review baru)"
+                int(r.topic_id): _format_topic_choice(r, count_col="review_count", unit_label="review baru")
                 for r in sub_topics.itertuples(index=False)
             }
             selected_topic_id = st.selectbox("Pilih topik dari review baru", list(label_map), format_func=lambda x: label_map[x], key="cmp_new_topic")

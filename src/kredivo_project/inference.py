@@ -15,6 +15,7 @@ from .topics import _encode_for_model
 from .preprocessing import normalize_text, tokenize_id
 from .preprocessing import topic_text, document_key
 from .summarization import MODEL_NAMES, build_sentence_pool, build_summary_texts, summarize_topic
+from .topic_labeling import classify_topic_kind, format_topic_label
 
 OPTIONAL_REVIEW_COLUMNS = ["score", "at", "sentiment", "issue_category", "severity_level", "appVersion", "reviewCreatedVersion", "replyContent", "repliedAt", "thumbsUpCount", "evidence_span", "confidence_score"]
 
@@ -187,16 +188,22 @@ def _extract_topic_metadata(
     topics_df: pd.DataFrame | None,
     keywords_df: pd.DataFrame | None,
     n_keywords: int,
-) -> tuple[dict[int, str], dict[int, str]]:
+) -> tuple[dict[int, str], dict[int, str], dict[int, str]]:
     label_map: dict[int, str] = {}
     kw_map: dict[int, str] = {}
+    kind_map: dict[int, str] = {}
 
     if topics_df is not None and not topics_df.empty and "topic_id" in topics_df:
         for row in topics_df.itertuples(index=False):
             tid = int(row.topic_id)
-            label_map[tid] = str(getattr(row, "topic_label", ""))
+            raw_lbl = str(getattr(row, "topic_label", "") or "").strip()
+            if raw_lbl and "|" not in raw_lbl:
+                label_map[tid] = raw_lbl
             if hasattr(row, "keywords") and str(getattr(row, "keywords", "")):
                 kw_map[tid] = str(getattr(row, "keywords", ""))
+            raw_kind = str(getattr(row, "topic_kind", "") or "").strip()
+            if raw_kind in {"substantive", "praise_reaction", "outlier"}:
+                kind_map[tid] = raw_kind
 
     if keywords_df is not None and not keywords_df.empty and "topic_id" in keywords_df:
         for row in keywords_df.itertuples(index=False):
@@ -205,7 +212,7 @@ def _extract_topic_metadata(
             if kw_text:
                 kw_map[tid] = kw_text
                 if tid not in label_map or not label_map[tid]:
-                    label_map[tid] = kw_text
+                    label_map[tid] = format_topic_label(kw_text, tid)
 
     # Fallback directly to c-TF-IDF terms inside the loaded BERTopic model
     if hasattr(topic_model, "get_topics"):
@@ -217,11 +224,22 @@ def _extract_topic_metadata(
             kw_text = " | ".join(str(term) for term, _ in terms[:n_keywords])
             if kw_text:
                 kw_map[tid] = kw_text
-                label_map.setdefault(tid, kw_text)
+                label_map.setdefault(tid, format_topic_label(kw_text, tid))
+
+    for tid in set(kw_map) | set(label_map):
+        if tid < 0:
+            continue
+        kw_text = kw_map.get(tid, "")
+        if tid not in label_map or not label_map[tid]:
+            label_map[tid] = format_topic_label(kw_text, tid)
+        if tid not in kind_map:
+            kind_map[tid] = classify_topic_kind(kw_text, tid)
 
     label_map[-1] = "Outlier / topik tidak teridentifikasi"
     label_map[-2] = "Pujian generik (dikecualikan dari clustering)"
-    return label_map, kw_map
+    kind_map[-1] = "outlier"
+    kind_map[-2] = "praise_reaction"
+    return label_map, kw_map, kind_map
 
 
 def analyze_new_reviews(
@@ -365,7 +383,7 @@ def analyze_new_reviews(
     assigned_docs = pd.concat([informative, generic], ignore_index=True)
     assigned_docs["topic_id"] = assigned_docs["topic_id"].astype(int)
 
-    label_map, kw_map = _extract_topic_metadata(
+    label_map, kw_map, kind_map = _extract_topic_metadata(
         topic_model,
         topics_df,
         keywords_df,
@@ -375,9 +393,12 @@ def analyze_new_reviews(
     assigned_docs["topic_label"] = assigned_docs["topic_id"].map(
         lambda tid: label_map.get(int(tid), f"Topik {tid}")
     )
+    assigned_docs["topic_kind"] = assigned_docs["topic_id"].map(
+        lambda tid: kind_map.get(int(tid), "substantive")
+    )
 
     doc_lookup = assigned_docs.set_index("doc_id")[
-        ["topic_id", "topic_label", "topic_keywords", "topic_similarity", "topic_status", "is_generic_praise"]
+        ["topic_id", "topic_label", "topic_kind", "topic_keywords", "topic_similarity", "topic_status", "is_generic_praise"]
     ].to_dict("index")
 
     reviews_assigned = valid_df.copy()
@@ -386,6 +407,7 @@ def analyze_new_reviews(
     )
     reviews_assigned["topic_id"] = reviews_assigned["doc_id"].map(lambda d: int(doc_lookup[d]["topic_id"]))
     reviews_assigned["topic_label"] = reviews_assigned["doc_id"].map(lambda d: doc_lookup[d]["topic_label"])
+    reviews_assigned["topic_kind"] = reviews_assigned["doc_id"].map(lambda d: doc_lookup[d]["topic_kind"])
     reviews_assigned["topic_keywords"] = reviews_assigned["doc_id"].map(lambda d: doc_lookup[d]["topic_keywords"])
     reviews_assigned["topic_similarity"] = reviews_assigned["doc_id"].map(lambda d: doc_lookup[d]["topic_similarity"])
     reviews_assigned["topic_status"] = reviews_assigned["doc_id"].map(lambda d: doc_lookup[d]["topic_status"])
@@ -456,6 +478,7 @@ def analyze_new_reviews(
         overview_rows.append({
             "topic_id": tid,
             "topic_label": label_map.get(tid, f"Topik {tid}"),
+            "topic_kind": kind_map.get(tid, "substantive"),
             "keywords": kw_map.get(tid, ""),
             "review_count": review_count,
             "unique_documents": unique_doc_count,
@@ -464,15 +487,16 @@ def analyze_new_reviews(
         })
 
     # Also summarize special groups (-1 outlier, -2 generic praise) in overview
-    for special_tid, special_label in [
-        (-1, "Outlier / topik tidak teridentifikasi"),
-        (-2, "Pujian generik (dikecualikan dari clustering)"),
+    for special_tid, special_label, special_kind in [
+        (-1, "Outlier / topik tidak teridentifikasi", "outlier"),
+        (-2, "Pujian generik (dikecualikan dari clustering)", "praise_reaction"),
     ]:
         grp = assigned_docs[assigned_docs["topic_id"] == special_tid]
         if not grp.empty:
             overview_rows.append({
                 "topic_id": special_tid,
                 "topic_label": special_label,
+                "topic_kind": special_kind,
                 "keywords": "",
                 "review_count": int(grp["duplicate_count"].sum()),
                 "unique_documents": int(len(grp)),
@@ -519,4 +543,131 @@ def analyze_new_reviews(
         "topic_summary_status": topic_summary_status,
         "similarity_threshold": threshold,
         "uses_cosine_fallback": uses_cosine_fallback,
+    }
+
+
+_CACHE_FRAMES = {
+    "invalid_reviews": "demo_full_invalid.csv",
+    "reviews_assigned": "demo_full_reviews_assigned.csv",
+    "unique_documents": "demo_full_unique_documents.csv",
+    "topic_overview": "demo_full_topic_overview.csv",
+    "summaries": "demo_full_summaries.csv",
+    "summary_sources": "demo_full_summary_sources.csv",
+}
+
+
+def build_demo_cache_key(
+    dataset_sha256: str,
+    model_dir: Path,
+    cfg: dict,
+    min_similarity: float,
+    summary_sentences: int,
+    mmr_lambda: float,
+) -> dict:
+    topics_file = model_dir / "topics.json"
+    model_mtime = topics_file.stat().st_mtime if topics_file.exists() else 0.0
+    return {
+        "dataset_sha256": str(dataset_sha256),
+        "embedding_model": str(cfg.get("embedding_model", "")),
+        "selected_model": str(cfg.get("selected_model", "")),
+        "model_mtime": round(float(model_mtime), 3),
+        "min_similarity": round(float(min_similarity), 4),
+        "summary_sentences": int(summary_sentences),
+        "mmr_lambda": round(float(mmr_lambda), 4),
+    }
+
+
+def _read_cached_frame(path: Path) -> pd.DataFrame:
+    if not path.exists() or path.stat().st_size == 0:
+        return pd.DataFrame()
+    try:
+        return pd.read_csv(path, keep_default_na=False, low_memory=False)
+    except Exception:
+        return pd.DataFrame()
+
+
+def save_analysis_cache(analysis: dict, output_dir: Path, cache_key: dict) -> Path:
+    """Persist full-dataset inference artifacts in outputs/ for instant presentation demos."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    for field, filename in _CACHE_FRAMES.items():
+        frame = analysis.get(field, pd.DataFrame())
+        if not isinstance(frame, pd.DataFrame):
+            frame = pd.DataFrame()
+        frame.to_csv(output_dir / filename, index=False, encoding="utf-8-sig")
+
+    payload = {
+        "cache_key": cache_key,
+        "status": analysis.get("status", "completed"),
+        "counts": analysis.get("counts", {}),
+        "metrics_by_topic": {str(k): v for k, v in analysis.get("metrics_by_topic", {}).items()},
+        "topic_summary_status": {str(k): v for k, v in analysis.get("topic_summary_status", {}).items()},
+        "similarity_threshold": float(analysis.get("similarity_threshold", 0.42)),
+        "uses_cosine_fallback": bool(analysis.get("uses_cosine_fallback", False)),
+    }
+    meta_path = output_dir / "demo_full_meta.json"
+    meta_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    return meta_path
+
+
+def load_analysis_cache(output_dir: Path, expected_key: dict) -> dict | None:
+    """Load precomputed full-dataset inference cache when key and files match."""
+    meta_path = output_dir / "demo_full_meta.json"
+    if not meta_path.exists():
+        return None
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+    stored_key = meta.get("cache_key", {})
+    check_fields = (
+        "dataset_sha256", "embedding_model", "selected_model",
+        "model_mtime", "min_similarity", "summary_sentences", "mmr_lambda",
+    )
+    if any(stored_key.get(f) != expected_key.get(f) for f in check_fields):
+        return None
+
+    frames = {field: _read_cached_frame(output_dir / filename) for field, filename in _CACHE_FRAMES.items()}
+    if frames["reviews_assigned"].empty or frames["topic_overview"].empty:
+        return None
+
+    for name in ("reviews_assigned", "unique_documents", "topic_overview", "summaries", "summary_sources"):
+        df = frames[name]
+        if not df.empty and "topic_id" in df.columns:
+            df["topic_id"] = pd.to_numeric(df["topic_id"], errors="coerce").fillna(-1).astype(int)
+    for col in ("review_count", "unique_documents", "candidate_sentences"):
+        if col in frames["topic_overview"].columns:
+            frames["topic_overview"][col] = pd.to_numeric(frames["topic_overview"][col], errors="coerce").fillna(0).astype(int)
+    for col in ("duplicate_count", "source_review_count"):
+        if col in frames["unique_documents"].columns:
+            frames["unique_documents"][col] = pd.to_numeric(frames["unique_documents"][col], errors="coerce").fillna(1).astype(int)
+    for col in ("source_review_count", "source_occurrences", "rank"):
+        if col in frames["summary_sources"].columns:
+            frames["summary_sources"][col] = pd.to_numeric(frames["summary_sources"][col], errors="coerce").fillna(0).astype(int)
+    if "method_score" in frames["summary_sources"].columns:
+        frames["summary_sources"]["method_score"] = pd.to_numeric(frames["summary_sources"]["method_score"], errors="coerce").fillna(0.0)
+    if "topic_similarity" in frames["reviews_assigned"].columns:
+        frames["reviews_assigned"]["topic_similarity"] = pd.to_numeric(frames["reviews_assigned"]["topic_similarity"], errors="coerce")
+    if "is_generic_praise" in frames["reviews_assigned"].columns:
+        frames["reviews_assigned"]["is_generic_praise"] = (
+            frames["reviews_assigned"]["is_generic_praise"].astype(str).str.casefold().isin({"true", "1"})
+        )
+    if "is_generic_praise" in frames["unique_documents"].columns:
+        frames["unique_documents"]["is_generic_praise"] = (
+            frames["unique_documents"]["is_generic_praise"].astype(str).str.casefold().isin({"true", "1"})
+        )
+
+    return {
+        "status": str(meta.get("status", "completed")),
+        "counts": meta.get("counts", {}),
+        "invalid_reviews": frames["invalid_reviews"],
+        "reviews_assigned": frames["reviews_assigned"],
+        "unique_documents": frames["unique_documents"],
+        "topic_overview": frames["topic_overview"],
+        "summaries": frames["summaries"],
+        "summary_sources": frames["summary_sources"],
+        "metrics_by_topic": {int(k): v for k, v in meta.get("metrics_by_topic", {}).items()},
+        "topic_summary_status": {int(k): v for k, v in meta.get("topic_summary_status", {}).items()},
+        "similarity_threshold": float(meta.get("similarity_threshold", 0.42)),
+        "uses_cosine_fallback": bool(meta.get("uses_cosine_fallback", False)),
     }

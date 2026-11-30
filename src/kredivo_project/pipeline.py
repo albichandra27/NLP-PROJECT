@@ -210,7 +210,8 @@ def run_pipeline(config_path: Path | None = None, dataset_override: Path | None 
     summary_sources = pd.concat(summary_source_parts, ignore_index=True) if summary_source_parts else pd.DataFrame()
     summaries = build_summary_texts(summary_sources)
     if not summaries.empty:
-        summaries = summaries.merge(production_topics[["topic_id", "topic_label", "total_source_reviews"]], on="topic_id", how="left")
+        topic_meta_cols = [c for c in ["topic_id", "topic_label", "topic_kind", "total_source_reviews"] if c in production_topics.columns]
+        summaries = summaries.merge(production_topics[topic_meta_cols], on="topic_id", how="left")
         summaries = summaries.merge(production_keywords[["topic_id", "keywords"]], on="topic_id", how="left")
         summaries["is_production_model"] = summaries["model"].eq(str(selected_model))
     summary_sources.to_csv(out / "summary_sources.csv", index=False, encoding="utf-8-sig")

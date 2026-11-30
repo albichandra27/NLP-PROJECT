@@ -33,3 +33,7 @@ outputs/*.json
 outputs/*.md
 outputs/*.txt
 !outputs/.gitkeep
+
+# Local team notes and screenshots
+docs/perdunia doc dan notulensi/
+materi full/
