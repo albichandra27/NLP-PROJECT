@@ -1305,63 +1305,6 @@ def render_dataset_manager() -> None:
             st.error(f"Dataset tidak dapat dibaca atau dipetakan: {exc}")
 
     st.divider()
-    st.subheader("Anotasi manual untuk evaluasi accuracy")
-    annotation_path_value = cfg.get("manual_annotation_path")
-    annotation_path = resolve_path(annotation_path_value) if annotation_path_value else None
-    if annotation_path and annotation_path.exists():
-        st.success(f"File anotasi aktif: {annotation_path.name}")
-        try:
-            ann_preview = pd.read_csv(annotation_path, keep_default_na=False)
-            completed = int(ann_preview.get("reviewed", pd.Series(dtype=str)).astype(str).str.casefold().isin({"true", "1", "yes", "ya"}).sum())
-            annotation_status = read_json("manual_annotation_status.json")
-            st.caption(f"Baris anotasi: {len(ann_preview):,} · Baris reviewed: {completed:,} · Dokumen cocok pada pipeline run terakhir: {annotation_status.get('matched_documents', 0):,}")
-            if annotation_status.get("cohen_kappa") is not None:
-                st.caption(f"Inter-annotator Cohen's kappa: {float(annotation_status['cohen_kappa']):.3f}")
-            if int(annotation_status.get("unadjudicated_disagreements", 0)):
-                st.warning(f"Ada {int(annotation_status['unadjudicated_disagreements']):,} perbedaan anotator yang belum diadjudikasi.")
-        except Exception:
-            st.caption("File anotasi aktif, tetapi belum dapat dipratinjau.")
-    else:
-        st.info("Akurasi klasifikasi embedding baru bisa dihitung setelah label topik ditinjau manusia.")
-
-    template_path = OUTPUT_DIR / "topic_annotation_template.csv"
-    if template_path.exists():
-        st.download_button(
-            "Unduh Template Anotasi Topik (CSV)", template_path.read_bytes(),
-            file_name="topic_annotation_template.csv", **_W_DOWNLOAD,
-        )
-        st.caption("Isi manual_issue_category, lalu tandai reviewed=true. Gunakan adjudicated_label jika dua anotator sudah mencapai keputusan akhir.")
-
-    annotation_upload = st.file_uploader("Upload kembali template anotasi yang sudah selesai", type=["csv", "xlsx"], key="manual_topic_annotation_upload")
-    if annotation_upload is not None:
-        try:
-            ann = read_uploaded_table(annotation_upload)
-            required_key = "doc_id" in ann.columns or "reviewId" in ann.columns
-            has_label = "manual_issue_category" in ann.columns or "adjudicated_label" in ann.columns
-            has_review_flag = "reviewed" in ann.columns
-            if not required_key or not has_label or not has_review_flag:
-                st.error("File anotasi harus memiliki doc_id atau reviewId, manual_issue_category atau adjudicated_label, serta kolom reviewed.")
-            else:
-                st.dataframe(ann.head(10), **_W_DATAFRAME, hide_index=True)
-                if st.button("Simpan Anotasi untuk Benchmark", type="primary", key="save_manual_annotations"):
-                    DATA_DIR.mkdir(parents=True, exist_ok=True)
-                    ann_path = DATA_DIR / "manual_topic_annotations.csv"
-                    ann.to_csv(ann_path, index=False, encoding="utf-8-sig")
-                    cfg["manual_annotation_path"] = ann_path.relative_to(PROJECT_ROOT).as_posix()
-                    save_config(cfg)
-                    st.success("Anotasi disimpan. Jalankan ulang pipeline dan benchmark embedding agar Accuracy/Macro-F1 dihitung dari label manual.")
-                    st.rerun()
-        except Exception as exc:
-            st.error(f"File anotasi tidak valid: {exc}")
-
-    if cfg.get("manual_annotation_path"):
-        if st.button("Lepaskan File Anotasi Manual", key="clear_manual_annotations"):
-            cfg.pop("manual_annotation_path", None)
-            save_config(cfg)
-            st.success("Referensi file anotasi dilepas dari konfigurasi.")
-            st.rerun()
-
-    st.divider()
     st.subheader("Ekspor Hasil Penelitian")
     st.caption("Hasil utama dapat diunduh dalam CSV per artifact atau digabungkan menjadi workbook Excel.")
     export_cols = st.columns(3)
