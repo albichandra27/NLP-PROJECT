@@ -175,3 +175,42 @@ def test_analyze_new_reviews_demo_and_clear_buttons_without_widget_error():
     assert not at.exception
     assert str(at.text_area(key="manual_bulk_text").value) == ""
 
+
+def test_demo_100_csv_upload_and_cached_compare_flow():
+    import pytest
+    from streamlit.testing.v1 import AppTest
+    from kredivo_project.inference import validate_and_prepare_uploaded_csv
+
+    demo_csv = ROOT / "data" / "kredivo_reviews_demo_100.csv"
+    assert demo_csv.exists()
+    prepared, meta = validate_and_prepare_uploaded_csv(demo_csv)
+    assert len(prepared) == 100
+    assert meta["total_csv_rows"] == 100
+
+    if not (ROOT / "outputs" / "bertopic_model").exists():
+        pytest.skip("Artifact outputs/bertopic_model belum tersedia.")
+
+    at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=120)
+    at.run()
+    at.sidebar.radio(key="nav_page").set_value("Analyze New Reviews")
+    at.run()
+    assert not at.exception
+
+    at.button(key="btn_analyze_demo_csv").click()
+    at.run()
+    assert not at.exception
+    # Metric[0] is Total Input = '100', Metric[4] is Topik Terdeteksi (> 0).
+    metric_vals = [m.value for m in at.metric]
+    assert metric_vals[0] == "100"
+    assert int(str(metric_vals[4]).replace(",", "")) >= 2
+
+    at.sidebar.radio(key="nav_page").set_value("Perbandingan & Evaluasi Model")
+    at.run()
+    assert not at.exception
+    # Clearing chosen_models must still keep Section 4 (ROUGE) accessible.
+    at.multiselect(key="cmp_models").set_value([])
+    at.run()
+    assert not at.exception
+    assert any("Evaluasi Ilmiah Eksperimen" in str(sh.value) for sh in at.subheader)
+
+
