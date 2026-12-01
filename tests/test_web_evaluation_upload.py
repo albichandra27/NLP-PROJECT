@@ -239,13 +239,19 @@ def test_full_dataset_cache_roundtrip_and_demo_button(tmp_path):
     assert metric_vals[0] == "50,148"
     assert metric_vals[1] == "50,067"
 
-    at.sidebar.radio(key="nav_page").set_value("Perbandingan & Evaluasi Model")
+    at.sidebar.radio(key="nav_page").set_value("Overview")
     at.run()
     assert not at.exception
-    at.multiselect(key="cmp_models").set_value([])
-    at.run()
-    assert not at.exception
-    assert any("Evaluasi Ilmiah Eksperimen" in str(sh.value) for sh in at.subheader)
+    nav_options = list(at.sidebar.radio(key="nav_page").options)
+    assert "Perbandingan & Evaluasi Model" not in nav_options
+    assert any("Arsitektur Terbaik Aktif" in str(sh.value) for sh in at.subheader)
+    assert any("TextRank + MMR" in str(s.value) for s in at.success)
+    assert any("paraphrase-multilingual-MiniLM-L12-v2" in str(s.value) for s in at.success)
+
+    for page_name in nav_options:
+        at.sidebar.radio(key="nav_page").set_value(page_name)
+        at.run()
+        assert not at.exception, page_name
 
 
 

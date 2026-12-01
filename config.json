@@ -8,6 +8,7 @@
   "max_fit_docs": 12000,
   "transform_batch_size": 512,
   "embedding_model": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+  "selected_summary_model": "TextRank + MMR",
   "device": "cpu",
   "min_topic_size": 30,
   "umap_n_neighbors": 15,

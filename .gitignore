@@ -34,6 +34,6 @@ outputs/*.md
 outputs/*.txt
 !outputs/.gitkeep
 
-# Local team notes and screenshots
-docs/perdunia doc dan notulensi/
+# Local docs, team notes, screenshots, and course materials
+docs/
 materi full/

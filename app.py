@@ -17,7 +17,6 @@ import streamlit as st
 import kredivo_project  # noqa: F401 - ensures NUMBA_CACHE_DIR is configured early
 from kredivo_project.config import DATA_DIR, OUTPUT_DIR, ROOT as PROJECT_ROOT, load_config, resolve_path, save_config
 from kredivo_project.explorer import (
-    compare_summarizers_on_docs,
     filter_reviews,
     get_available_filter_options,
     get_evaluation_status_summary,
@@ -34,12 +33,11 @@ from kredivo_project.inference import (
     read_uploaded_table,
 )
 from kredivo_project.pipeline import run_pipeline
-from kredivo_project.summarization import MODEL_NAMES, clean_display_sentence
+from kredivo_project.summarization import clean_display_sentence
 from kredivo_project.preprocessing import document_key, is_generic_praise
 from kredivo_project.topic_labeling import classify_topic_kind
 from kredivo_project.pipeline_audit import append_pipeline_gap_note
 from kredivo_project.exporting import build_xlsx_bytes
-from kredivo_project.evaluation import merge_uploaded_reference_summaries, reevaluate_from_saved_outputs
 from kredivo_project.audit import merge_and_evaluate_uploaded_audit
 
 st.set_page_config(
@@ -132,37 +130,6 @@ def get_cached_inference_bundle(model_dir_str: str, embedding_model: str, device
     cfg["embedding_model"] = embedding_model
     cfg["device"] = device
     return load_inference_bundle(Path(model_dir_str), cfg)
-
-
-@st.cache_data(show_spinner=False)
-def get_cached_compare_summarizers(
-    selected_docs: pd.DataFrame,
-    keywords_tuple: tuple[str, ...],
-    n_sentences: int,
-    mmr_lambda: float,
-    textrank_neighbors: int,
-    topic_id: int,
-    _embedding_model,
-    embedding_model_name: str,
-    max_summary_words: int,
-    topic_alignment_min_similarity: float,
-    model_names_tuple: tuple[str, ...],
-    has_embedding: bool,
-    cache_version: float,
-) -> dict:
-    return compare_summarizers_on_docs(
-        selected_docs,
-        keywords=list(keywords_tuple),
-        n_sentences=n_sentences,
-        mmr_lambda=mmr_lambda,
-        textrank_neighbors=textrank_neighbors,
-        topic_id=topic_id,
-        embedding_model=_embedding_model,
-        embedding_model_name=embedding_model_name,
-        max_summary_words=max_summary_words,
-        topic_alignment_min_similarity=topic_alignment_min_similarity,
-        model_names=list(model_names_tuple),
-    )
 
 
 def _render_source_evidence_list(
@@ -294,22 +261,95 @@ def _format_topic_choice(row, count_col: str = "total_source_reviews", unit_labe
     return f"{rank_prefix}{row.topic_label} (ID {tid} · {cnt:,} {unit_label})"
 
 
+def _render_winner_highlight(status: dict, cfg: dict) -> str:
+    """Highlight the single production embedding & summarizer backed by external benchmark evidence."""
+    model_sel = read_json("model_selection.json")
+    emb_sel = read_json("embedding_model_selection.json")
+    winner = str(
+        model_sel.get("selected_model")
+        or status.get("selected_model")
+        or cfg.get("selected_summary_model")
+        or cfg.get("selected_model")
+        or "TextRank + MMR"
+    )
+    embedding_winner = str(
+        emb_sel.get("selected_embedding_model")
+        or status.get("embedding_model")
+        or cfg.get("embedding_model")
+        or ""
+    )
+
+    emb_val = read_csv("embedding_model_comparison_validation.csv")
+    sum_val = read_csv("validation_model_comparison.csv")
+    sum_test = read_csv("test_model_comparison.csv")
+    eval_summary = get_evaluation_status_summary(OUTPUT_DIR)
+
+    st.subheader("Arsitektur Terbaik Aktif (Hasil Evaluasi Luar Sistem)")
+    col_emb, col_sum = st.columns(2)
+
+    with col_emb:
+        st.success(f"**Embedding BERTopic Terpilih:** `{embedding_winner}`")
+        emb_bullets = []
+        if not emb_val.empty and "embedding_model" in emb_val.columns:
+            row_df = emb_val[emb_val["embedding_model"].astype(str) == embedding_winner]
+            if not row_df.empty:
+                er = row_df.iloc[0]
+                emb_bullets.append(
+                    f"- **Skor Seleksi Validation (#1 dari {len(emb_val)} kandidat):** `{float(er.get('quality_score', 0)):.4f}`"
+                )
+                emb_bullets.append(
+                    f"- **Koherensi $C_V$ & Diversity:** `C_V {float(er.get('c_v', 0)):.3f}` · `Diversity {float(er.get('topic_diversity', 0)):.3f}` · `Waktu {float(er.get('processing_seconds', 0)):.1f}s`"
+                )
+        emb_status_label = str(emb_sel.get("status") or status.get("embedding_selection_status") or "selected_from_config")
+        if emb_status_label == "provisional_selection_without_manual_labels":
+            emb_bullets.append("- **Catatan Ilmiah:** Berstatus `provisional` (menunggu label topik anotasi manusia).")
+        if emb_bullets:
+            st.markdown("\n".join(emb_bullets))
+
+    with col_sum:
+        st.success(f"**Extractive Summarizer Terpilih:** `{winner}`")
+        sum_bullets = []
+        if eval_summary.get("rouge_available") and not eval_summary["comparison_df"].empty:
+            cdf = eval_summary["comparison_df"]
+            crow = cdf[cdf["model"].astype(str) == winner]
+            if not crow.empty:
+                cr = crow.iloc[0]
+                n_topics = int(pd.to_numeric(cr.get("evaluated_topics", 0), errors="coerce") or 0)
+                sum_bullets.append(
+                    f"- **Bukti Gold-Reference ({n_topics} topik uji):** `ROUGE-1 {float(cr.get('ROUGE_1', 0)):.4f}` · `ROUGE-2 {float(cr.get('ROUGE_2', 0)):.4f}` · `ROUGE-L {float(cr.get('ROUGE_L', 0)):.4f}` · `BERTScore F1 {float(cr.get('bertscore_f1', 0)):.4f}`"
+                )
+                sum_bullets.append(
+                    f"- **Kualitas & Ketertelusuran:** `Keyword Cov {float(cr.get('keyword_coverage', 0)):.3f}` · `Source Traceability {float(cr.get('source_traceability_rate', 0)):.0%}`"
+                )
+        if not sum_val.empty and "model" in sum_val.columns:
+            vrow = sum_val[sum_val["model"].astype(str) == winner]
+            trow = sum_test[sum_test["model"].astype(str) == winner] if not sum_test.empty else pd.DataFrame()
+            if not vrow.empty:
+                val_score = float(vrow.iloc[0].get("quality_score", 0))
+                if not trow.empty:
+                    test_score = float(trow.iloc[0].get("quality_score", 0))
+                    sum_bullets.append(f"- **Skor Proxy Validation / Holdout Test (#1 dari {len(sum_val)} metode):** `{val_score:.4f}` / `{test_score:.4f}`")
+                else:
+                    sum_bullets.append(f"- **Skor Proxy Validation (#1):** `{val_score:.4f}`")
+        if sum_bullets:
+            st.markdown("\n".join(sum_bullets))
+
+    st.caption(
+        "Komparasi multi-model dilakukan terpisah di luar aplikasi utama (`scripts/run_benchmarks.py`); "
+        "sistem produksi langsung mengeksekusi arsitektur pemenang tanpa proses perbandingan ulang maupun fallback baseline."
+    )
+    return winner
+
+
 def render_overview(
     status: dict,
     quality: dict,
     topics: pd.DataFrame,
     summaries: pd.DataFrame,
+    cfg: dict,
 ) -> None:
     st.header("Overview")
-    winner = status.get("model_selection", {}).get("selected_model") or status.get("selected_model")
-    embedding_winner = status.get("embedding_model")
-    if embedding_winner:
-        st.caption(f"Embedding BERTopic aktif: `{embedding_winner}` · status seleksi: `{status.get('embedding_selection_status', 'unknown')}`")
-    if winner:
-        st.success(f"Model terpilih pada validation split: {winner}")
-        st.caption("Pemilihan berdasarkan metrik proxy tanpa referensi; bukan klaim akurasi gold standard.")
-    else:
-        st.warning("Belum ada model yang lolos seleksi validation.")
+    winner = _render_winner_highlight(status, cfg)
 
     m1, m2, m3, m4, m5 = st.columns(5)
     m1.metric("Review Valid", f"{quality.get('raw_review_count', 0):,}")
@@ -1003,428 +1043,6 @@ def render_analyze_new_reviews(topics: pd.DataFrame, keywords: pd.DataFrame, cfg
         st.dataframe(reviews_assigned[display_cols].head(500), **_W_DATAFRAME, hide_index=True)
 
 
-def render_compare_models(
-    topics: pd.DataFrame,
-    keywords: pd.DataFrame,
-    reviews: pd.DataFrame,
-    cfg: dict,
-) -> None:
-    st.header("Perbandingan & Evaluasi Model")
-    embedding_validation = read_csv("embedding_model_comparison_validation.csv")
-    embedding_test = read_csv("embedding_model_comparison_test.csv")
-    embedding_selection = read_json("embedding_model_selection.json")
-    st.subheader("A. Perbandingan Embedding Architecture untuk BERTopic")
-    if not embedding_validation.empty:
-        selected_embedding = embedding_selection.get("selected_embedding_model")
-        selection_status = embedding_selection.get("status", "unknown")
-        if selected_embedding:
-            st.success(f"Embedding produksi: {selected_embedding}")
-        if selection_status == "provisional_selection_without_manual_labels":
-            st.warning("Pemenang masih provisional karena belum ada label topik hasil anotasi manusia. Accuracy dan Macro-F1 tidak boleh diklaim.")
-        elif selection_status == "selected_with_manual_labels":
-            st.success("Pemilihan embedding didukung label topik manual pada validation split.")
-        st.caption("Ranking memakai validation split. Test hanya melaporkan generalisasi dan tidak ikut memilih model. Accuracy biasa memakai label manual; weak-label accuracy dari issue_category CSV hanya eksploratif karena label awal belum tentu benar.")
-        display_cols = [c for c in [
-            "embedding_model", "status", "quality_score", "accuracy", "macro_f1", "weighted_f1",
-            "weak_label_accuracy", "weak_label_macro_f1", "weak_label_support",
-            "precision_macro", "recall_macro", "ari", "nmi", "v_measure", "c_v", "c_npmi",
-            "topic_diversity", "document_coverage", "outlier_rate", "silhouette", "processing_seconds",
-            "manual_label_support", "selection_basis", "error",
-        ] if c in embedding_validation.columns]
-        st.dataframe(embedding_validation[display_cols], **_W_DATAFRAME, hide_index=True)
-        valid_embedding_rows = embedding_validation[embedding_validation.get("status", pd.Series(dtype=str)).eq("completed")].copy()
-        if not valid_embedding_rows.empty and "quality_score" in valid_embedding_rows:
-            fig_emb = px.bar(valid_embedding_rows, x="embedding_model", y="quality_score", title="Skor seleksi embedding pada validation split")
-            fig_emb.update_layout(xaxis_title="Embedding architecture", yaxis_title="Quality score", height=400)
-            st.plotly_chart(fig_emb, **_W_PLOTLY)
-        selection_weights = embedding_selection.get("selection_weights")
-        if selection_weights:
-            st.caption("Bobot seleksi validation: " + " · ".join(f"{key} {float(value):.0%}" for key, value in selection_weights.items()))
-        embedding_failures = read_csv("embedding_model_failures.csv")
-        if not embedding_failures.empty:
-            with st.expander("Kandidat embedding yang gagal dimuat/dievaluasi"):
-                st.dataframe(embedding_failures, **_W_DATAFRAME, hide_index=True)
-        if not embedding_test.empty:
-            st.markdown("**Hasil holdout test (report-only)**")
-            test_cols = [c for c in ["embedding_model", "status", "accuracy", "macro_f1", "weighted_f1", "weak_label_accuracy", "weak_label_macro_f1", "ari", "nmi", "v_measure", "c_v", "c_npmi", "topic_diversity", "document_coverage", "outlier_rate", "silhouette", "processing_seconds", "manual_label_support", "error"] if c in embedding_test.columns]
-            st.dataframe(embedding_test[test_cols], **_W_DATAFRAME, hide_index=True)
-        annotation_template = OUTPUT_DIR / "topic_annotation_template.csv"
-        if annotation_template.exists():
-            st.download_button("Unduh Template Anotasi Accuracy", annotation_template.read_bytes(), file_name="topic_annotation_template.csv")
-    else:
-        st.warning("Benchmark embedding belum tersedia. Jalankan pipeline utama. Lima kandidat akan diuji otomatis untuk dataset aktif.")
-    st.divider()
-    st.subheader("B. Perbandingan Summarization Architecture")
-    selection = read_json("model_selection.json")
-    val = read_csv("validation_model_comparison.csv")
-    test = read_csv("test_model_comparison.csv")
-    cases = read_csv("benchmark_cases.csv")
-    if not val.empty:
-        winner = selection.get("selected_model")
-        if winner:
-            st.success(f"Model produksi: {winner}")
-        if str(selection.get("status", "")).startswith("fallback"):
-            st.warning("Metode produksi saat ini adalah fallback baseline karena validation belum memberikan bukti yang cukup. Jangan klaim sebagai pemenang benchmark.")
-        st.caption("Skor seleksi validation: 28% candidate coverage + 19% keyword coverage + 19% diversity + 29% topic alignment + 5% runtime. Exact source evidence wajib 100%. Skor ini quality proxy, bukan accuracy. Test tidak dipakai memilih model.")
-        st.dataframe(val, hide_index=True, **_W_DATAFRAME)
-        st.plotly_chart(px.bar(val, x="model", y="quality_score", title="Skor seleksi validation", color="model"), **_W_PLOTLY)
-        if not test.empty:
-            st.subheader("Evaluasi holdout test")
-            st.dataframe(test, hide_index=True, **_W_DATAFRAME)
-        if not cases.empty:
-            st.subheader("Kasus berkualitas tinggi dan rendah (test)")
-            test_cases = cases[cases["split"] == "test"]
-            for model, grp in test_cases.groupby("model"):
-                with st.expander(model):
-                    for label, example in [("Skor tertinggi", grp.nlargest(1,"quality_score")), ("Skor terendah", grp.nsmallest(1,"quality_score"))]:
-                        r = example.iloc[0]
-                        st.markdown(f"**{label} · topik {r.topic_id} · {r.quality_score:.3f}**")
-                        st.write(r.summary)
-                        st.caption(f"Cakupan kandidat {r.candidate_coverage:.2%} · keyword {r.keyword_coverage:.2%} · redundansi {r.redundancy:.3f}")
-        st.caption("Skor proxy mengukur representasi leksikal, bukan kebenaran semantik. Contoh di atas dipilih berdasarkan skor, bukan penilaian manusia.")
-    else:
-        preview = read_csv("offline_sample_comparison.csv")
-        if not preview.empty:
-            st.info("Benchmark awal dari sampel kategori CSV (label belum diaudit), bukan hasil BERTopic atau pemilihan produksi.")
-            st.dataframe(preview, hide_index=True, **_W_DATAFRAME)
-            offline_cases = read_csv("offline_sample_cases.csv")
-            if not offline_cases.empty:
-                for model, grp in offline_cases[offline_cases.split == "test"].groupby("model"):
-                    with st.expander(f"Contoh skor tinggi/rendah · {model}"):
-                        for label, example in [("Tertinggi", grp.nlargest(1,"quality_score")), ("Terendah", grp.nsmallest(1,"quality_score"))]:
-                            r = example.iloc[0]
-                            st.caption(f"{label} · {r.proxy_category} · {r.quality_score:.3f}")
-                            st.write(r.summary)
-        if topics.empty:
-            st.info("Jalankan pipeline untuk benchmark validation dan test BERTopic aktual.")
-            return
-    st.divider()
-    st.caption(
-        "Perbandingan empat metode extractive summarization pada dokumen dan anggaran ringkasan yang sama: TF-IDF Ranking, TextRank, TextRank + MMR, dan Semantic TextRank + MMR."
-    )
-
-    comparison_embedding = None
-    model_dir = OUTPUT_DIR / "bertopic_model"
-    embedding_load_error = None
-    if model_dir.exists():
-        try:
-            comparison_bundle = get_cached_inference_bundle(str(model_dir), str(cfg.get("embedding_model", "")), str(cfg.get("device", "cpu")))
-            comparison_embedding = comparison_bundle["embedding_model"]
-        except Exception as exc:
-            embedding_load_error = exc
-
-    def _render_live_topic_comparison() -> None:
-        nonlocal comparison_embedding
-        new_analysis = st.session_state.get("new_review_analysis")
-        has_new_summarizable = False
-        if new_analysis and new_analysis.get("topic_summary_status"):
-            has_new_summarizable = any(v.get("can_summarize", False) for v in new_analysis["topic_summary_status"].values())
-
-        source_choices = ["Dataset Utama (Pipeline Kredivo)"]
-        if has_new_summarizable:
-            source_choices.append("Hasil Analisis Review Baru (Session)")
-
-        source_mode = st.radio("Sumber dokumen yang dibandingkan", source_choices, horizontal=True, key="cmp_source_mode")
-
-        selected_docs = pd.DataFrame()
-        selected_reviews_lookup = pd.DataFrame()
-        selected_kw_list: list[str] = []
-        selected_topic_id = 0
-
-        if source_mode == "Dataset Utama (Pipeline Kredivo)":
-            assignments = read_csv("document_topic_assignments.csv")
-            regular_topics = topics[topics["topic_id"].astype(int) >= 0].copy()
-            if not regular_topics.empty:
-                regular_topics = _sort_and_rank_topics(
-                    regular_topics,
-                    _TOPIC_SORT_MODES[0],
-                    count_col="total_source_reviews",
-                    prioritize_substantive=True,
-                )
-            if regular_topics.empty or assignments.empty:
-                st.warning("Data dokumen topik belum tersedia. Jalankan pipeline terlebih dahulu.")
-                return
-            label_map = {
-                int(r.topic_id): _format_topic_choice(r, count_col="total_source_reviews", unit_label="review")
-                for r in regular_topics.itertuples(index=False)
-            }
-            selected_topic_id = st.selectbox("Pilih topik", list(label_map), format_func=lambda x: label_map[x], key="cmp_main_topic")
-            selected_docs = assignments[assignments["topic_id"].astype(int) == int(selected_topic_id)].copy()
-            selected_reviews_lookup = reviews[reviews["topic_id"].astype(int) == int(selected_topic_id)].copy() if not reviews.empty else pd.DataFrame()
-            kw_row = keywords[keywords["topic_id"].astype(int) == int(selected_topic_id)]
-            if not kw_row.empty:
-                selected_kw_list = [k.strip() for k in str(kw_row.iloc[0]["keywords"]).split("|") if k.strip()]
-        else:
-            overview = new_analysis["topic_overview"]
-            summarizable_ids = [tid for tid, s in new_analysis["topic_summary_status"].items() if s.get("can_summarize")]
-            sub_topics = _sort_and_rank_topics(
-                overview[overview["topic_id"].isin(summarizable_ids)],
-                _TOPIC_SORT_MODES[0],
-                count_col="review_count",
-                prioritize_substantive=True,
-            )
-            label_map = {
-                int(r.topic_id): _format_topic_choice(r, count_col="review_count", unit_label="review baru")
-                for r in sub_topics.itertuples(index=False)
-            }
-            selected_topic_id = st.selectbox("Pilih topik dari review baru", list(label_map), format_func=lambda x: label_map[x], key="cmp_new_topic")
-            u_docs = new_analysis["unique_documents"]
-            selected_docs = u_docs[u_docs["topic_id"].astype(int) == int(selected_topic_id)].copy()
-            r_new = new_analysis["reviews_assigned"]
-            selected_reviews_lookup = r_new[r_new["topic_id"].astype(int) == int(selected_topic_id)].copy()
-            kw_str = str(sub_topics[sub_topics["topic_id"] == selected_topic_id].iloc[0]["keywords"])
-            selected_kw_list = [k.strip() for k in kw_str.split("|") if k.strip()]
-
-        c1, c2, c3 = st.columns([1.6, 1.0, 1.0])
-        chosen_models = c1.multiselect("Metode yang dibandingkan", MODEL_NAMES, default=MODEL_NAMES, key="cmp_models")
-        n_sent = c2.slider("Jumlah kalimat ringkasan", 1, 8, int(cfg.get("summary_sentences", 5)), key="cmp_nsent")
-        mmr_lam = c3.slider("MMR lambda (λ)", 0.10, 1.00, float(cfg.get("mmr_lambda", 0.72)), 0.02, key="cmp_lambda")
-
-        if not chosen_models:
-            st.warning("Pilih minimal satu metode untuk ditampilkan.")
-            return
-
-        if embedding_load_error is not None:
-            st.warning(f"Embedding model tidak dapat dimuat. Semantic TextRank + MMR tidak dapat dibandingkan pada sesi ini: {embedding_load_error}")
-            chosen_models = [name for name in chosen_models if name != "Semantic TextRank + MMR"]
-        elif not model_dir.exists():
-            chosen_models = [name for name in chosen_models if name != "Semantic TextRank + MMR"]
-            st.warning("Artifact embedding belum tersedia. Semantic TextRank + MMR dilewati.")
-
-        if not chosen_models:
-            st.warning("Tidak ada metode yang dapat dibandingkan. Pilih metode lexical atau jalankan pipeline terlebih dahulu.")
-            return
-
-        cache_ver = _file_mtime(model_dir / "topics.json") + _file_mtime(OUTPUT_DIR / "document_topic_assignments.csv")
-        with st.spinner("Menjalankan perbandingan metode pada dokumen topik yang sama..."):
-            cmp_result = get_cached_compare_summarizers(
-                selected_docs,
-                keywords_tuple=tuple(selected_kw_list),
-                n_sentences=n_sent,
-                mmr_lambda=mmr_lam,
-                textrank_neighbors=int(cfg.get("textrank_neighbors", 15)),
-                topic_id=selected_topic_id,
-                _embedding_model=comparison_embedding,
-                embedding_model_name=str(cfg.get("embedding_model", "")),
-                max_summary_words=int(cfg.get("summary_word_budget", 90)),
-                topic_alignment_min_similarity=float(cfg.get("topic_alignment_min_similarity", 0.20)),
-                model_names_tuple=tuple(chosen_models),
-                has_embedding=bool(comparison_embedding is not None),
-                cache_version=cache_ver,
-            )
-
-        if not cmp_result["can_compare"]:
-            st.warning(cmp_result["reason"])
-            return
-
-        st.caption(
-            f"Perbandingan adil dijalankan pada **{cmp_result['unique_document_count']:,} dokumen unik** "
-            f"(**{cmp_result['candidate_sentence_count']:,} kalimat kandidat**) dengan budget panjang yang identik ({n_sent} kalimat)."
-        )
-
-        comp_table = cmp_result["comparison_table"]
-        comp_filtered = comp_table[comp_table["model"].isin(chosen_models)].copy()
-
-        st.subheader("1. Perbandingan Teks Ringkasan")
-        cols = st.columns(len(chosen_models))
-        summaries_df = cmp_result["summaries"]
-        sources_df = cmp_result["sources"]
-
-        for col, model_name in zip(cols, chosen_models):
-            with col:
-                st.markdown(f"**{model_name}**")
-                srow = summaries_df[summaries_df["model"] == model_name]
-                m_info = cmp_result["metrics"].get(model_name, {})
-                if not srow.empty:
-                    st.markdown(f'<div class="summary-card">{html.escape(str(srow.iloc[0]["summary"]))}</div>', unsafe_allow_html=True)
-                st.caption(
-                    f"Coverage: `{m_info.get('keyword_coverage', 0):.2%}` · "
-                    f"Redundancy: `{m_info.get('redundancy', 0):.3f}` · "
-                    f"Traceability: `{m_info.get('source_traceability_rate', 0):.0%}` · "
-                    f"Waktu: `{m_info.get('processing_seconds', 0):.4f}s`"
-                )
-
-        st.subheader("2. Metrik Otomatis pada Topik Terpilih")
-        st.dataframe(comp_filtered, **_W_DATAFRAME, hide_index=True)
-
-        if len(comp_filtered) >= 2:
-            ch1, ch2 = st.columns(2)
-            with ch1:
-                fig_cov = px.bar(
-                    comp_filtered,
-                    x="model",
-                    y=["keyword_coverage", "redundancy"],
-                    barmode="group",
-                    title="Keyword Coverage vs Redundancy (Topik Terpilih)",
-                )
-                fig_cov.update_layout(yaxis_title="Skor (0–1)", xaxis_title="Metode", height=330)
-                st.plotly_chart(fig_cov, **_W_PLOTLY)
-            with ch2:
-                fig_time = px.bar(
-                    comp_filtered,
-                    x="model",
-                    y="processing_seconds",
-                    title="Waktu Pemrosesan per Metode (detik)",
-                    text="processing_seconds",
-                )
-                fig_time.update_traces(texttemplate="%{text:.4f}s", textposition="outside")
-                fig_time.update_layout(yaxis_title="Detik", xaxis_title="Metode", height=330)
-                st.plotly_chart(fig_time, **_W_PLOTLY)
-
-        st.subheader("3. Perbedaan Kalimat Terpilih & Source Traceability")
-        overlap_df = cmp_result["sentence_overlap"]
-        if not overlap_df.empty:
-            keep_cols = ["sentence", "source_review_count", "source_occurrences"] + [c for c in chosen_models if c in overlap_df]
-            st.dataframe(overlap_df[keep_cols], **_W_DATAFRAME, hide_index=True)
-
-        detail_tabs = st.tabs(chosen_models)
-        for tab, model_name in zip(detail_tabs, chosen_models):
-            with tab:
-                msrc = sources_df[sources_df["model"] == model_name].sort_values("rank")
-                _render_source_evidence_list(msrc, selected_reviews_lookup, key_prefix=f"cmp_{selected_topic_id}_{model_name}")
-
-    _render_live_topic_comparison()
-
-    st.divider()
-    st.subheader("4. Evaluasi Ilmiah Eksperimen (ROUGE, Ablation, Human Eval & Error Analysis)")
-    eval_summary = get_evaluation_status_summary(OUTPUT_DIR)
-
-    if not eval_summary["rouge_available"]:
-        st.warning(
-            "**Evaluasi ROUGE-1, ROUGE-2, dan ROUGE-L belum dapat dilakukan.** "
-            f"Saat ini terdapat **{eval_summary['filled_reference_count']}** dari **{eval_summary['total_reference_templates']}** "
-            "topik yang memiliki `reference_summary` buatan manusia pada `outputs/reference_summaries_template.csv`."
-        )
-        st.markdown(
-            "Dataset Kredivo berisi ulasan tanpa ringkasan referensi emas (*gold reference*), sehingga proyek **tidak menampilkan angka ROUGE dummy** atau menggunakan output model sebagai referensi. "
-            "Untuk menghitung ROUGE langsung dari web: unduh lembar kerja di bawah, baca contoh review per `topic_id`, isi kolom **`reference_summary`**, lalu unggah kembali untuk langsung menghitung ROUGE tanpa menjalankan ulang BERTopic."
-        )
-    else:
-        comp_eval = eval_summary["comparison_df"].copy()
-        for num_col in ("ROUGE_1", "ROUGE_2", "ROUGE_L", "bertscore_f1", "evaluated_topics"):
-            if num_col in comp_eval.columns:
-                comp_eval[num_col] = pd.to_numeric(comp_eval[num_col], errors="coerce")
-        st.dataframe(comp_eval, hide_index=True, **_W_DATAFRAME)
-        rouge_plot = comp_eval.melt(
-            id_vars="model", value_vars=["ROUGE_1", "ROUGE_2", "ROUGE_L"], var_name="Metrik", value_name="F1"
-        )
-        fig_r = px.bar(rouge_plot, x="model", y="F1", color="Metrik", barmode="group", title="Perbandingan ROUGE F1 (Test Split)")
-        st.plotly_chart(fig_r, **_W_PLOTLY)
-
-        if not eval_summary["ablation_df"].empty:
-            ablation_df = eval_summary["ablation_df"].copy()
-            for num_col in ("summary_sentences", "ROUGE_1", "ROUGE_2", "ROUGE_L"):
-                if num_col in ablation_df.columns:
-                    ablation_df[num_col] = pd.to_numeric(ablation_df[num_col], errors="coerce")
-            st.markdown("**Ablation Panjang Ringkasan (1, 2, 3, dan konfigurasi utama kalimat)**")
-            fig_ab = px.line(
-                ablation_df,
-                x="summary_sentences",
-                y="ROUGE_L",
-                color="model",
-                markers=True,
-                title="Pengaruh Jumlah Kalimat terhadap ROUGE-L",
-            )
-            st.plotly_chart(fig_ab, **_W_PLOTLY)
-            st.dataframe(ablation_df, hide_index=True, **_W_DATAFRAME)
-
-        if not eval_summary["errors_df"].empty:
-            st.markdown("**Kasus Terbaik & Terburuk (Error Analysis)**")
-            err_cols = [
-                c
-                for c in ["topic_id", "model", "case_type", "ROUGE_L", "prediction", "reference", "error_reason", "reviewer_notes"]
-                if c in eval_summary["errors_df"]
-            ]
-            st.dataframe(eval_summary["errors_df"][err_cols], hide_index=True, **_W_DATAFRAME)
-
-    refs_template_path = OUTPUT_DIR / "reference_summaries_template.csv"
-    refs_examples_path = OUTPUT_DIR / "reference_examples.csv"
-    human_eval_path = OUTPUT_DIR / "human_evaluation_template.csv"
-    if refs_template_path.exists():
-        with st.expander("Kelola Reference Summary & Hitung ROUGE dari Web", expanded=not eval_summary["rouge_available"]):
-            dl1, dl2, dl3 = st.columns(3)
-            with dl1:
-                _download_xlsx(
-                    "Unduh Lembar Kerja Reference (.xlsx)",
-                    "kredivo_reference_worksheet.xlsx",
-                    {
-                        "reference_summaries": read_csv("reference_summaries_template.csv"),
-                        "reference_examples": read_csv("reference_examples.csv"),
-                    },
-                    "dl_ref_xlsx",
-                )
-            with dl2:
-                st.download_button(
-                    "Unduh Template Reference (CSV)",
-                    refs_template_path.read_bytes(),
-                    file_name="reference_summaries_template.csv",
-                    mime="text/csv",
-                    key="dl_ref_csv",
-                    **_W_DOWNLOAD,
-                )
-            with dl3:
-                if refs_examples_path.exists():
-                    st.download_button(
-                        "Unduh Contoh Review Test (CSV)",
-                        refs_examples_path.read_bytes(),
-                        file_name="reference_examples.csv",
-                        mime="text/csv",
-                        key="dl_ref_examples_csv",
-                        **_W_DOWNLOAD,
-                    )
-
-            ref_upload = st.file_uploader(
-                "Upload Reference Summary yang Sudah Diisi (.csv / .xlsx)",
-                type=["csv", "xlsx"],
-                key="reference_summary_upload",
-            )
-            if ref_upload is not None:
-                try:
-                    uploaded_refs = read_uploaded_table(ref_upload)
-                    if "topic_id" not in uploaded_refs.columns or "reference_summary" not in uploaded_refs.columns:
-                        st.error("File upload wajib memiliki kolom `topic_id` dan `reference_summary`.")
-                    else:
-                        filled_rows = uploaded_refs[
-                            uploaded_refs["reference_summary"].fillna("").astype(str).str.strip().ne("")
-                        ].copy()
-                        st.caption(f"Terdeteksi **{len(filled_rows):,} topik** memiliki `reference_summary` terisi dari total {len(uploaded_refs):,} baris.")
-                        if not filled_rows.empty:
-                            preview_cols = [c for c in ("topic_id", "topic_label", "reference_summary", "annotator") if c in filled_rows.columns]
-                            st.dataframe(filled_rows[preview_cols].head(10), hide_index=True, **_W_DATAFRAME)
-                        if st.button("Simpan & Hitung Evaluasi ROUGE Sekarang", type="primary", key="btn_save_eval_rouge", **_W_BUTTON):
-                            with st.spinner("Menyimpan reference summary dan menghitung ROUGE, length ablation, serta BERTScore..."):
-                                _, filled_count = merge_uploaded_reference_summaries(uploaded_refs, OUTPUT_DIR)
-                                eval_res = reevaluate_from_saved_outputs(OUTPUT_DIR, cfg, embedding_model=comparison_embedding)
-                            st.cache_data.clear()
-                            st.success(
-                                f"Tersimpan {filled_count} reference summary · Topik terevaluasi: {eval_res.get('evaluated_topics', 0)} · "
-                                f"Status BERTScore: {eval_res.get('bertscore_status', 'unknown')}"
-                            )
-                            st.rerun()
-                except Exception as exc:
-                    st.error(f"Gagal memproses file reference summary: {exc}")
-
-            if human_eval_path.exists():
-                st.download_button(
-                    "Unduh Lembar Penilaian Manual Human Eval (CSV)",
-                    human_eval_path.read_bytes(),
-                    file_name="human_evaluation_template.csv",
-                    mime="text/csv",
-                    key="dl_human_eval_csv",
-                    **_W_DOWNLOAD,
-                )
-
-    with st.expander("Definisi Singkat Metrik Evaluasi (Untuk Presentasi)", expanded=False):
-        st.markdown(
-            "- **ROUGE-1 / ROUGE-2 / ROUGE-L:** Mengukur overlap unigram, bigram, dan *longest common subsequence* antara ringkasan sistem dan *reference summary* manusia.\n"
-            "- **Keyword Coverage:** Proporsi kata kunci c-TF-IDF topik yang tercakup dalam kalimat ringkasan terpilih.\n"
-            "- **Redundancy:** Rata-rata *cosine similarity* antarkalimat terpilih (nilai lebih rendah menandakan kalimat lebih beragam/tidak berulang).\n"
-            "- **Source Traceability Rate:** Proporsi kalimat terpilih yang memiliki minimal satu `reviewId` sumber asli.\n"
-            "- **Groundedness / Faithfulness:** Dinilai manusia (skala 1–5) pada `outputs/human_evaluation_template.csv` untuk memastikan kalimat sesuai konteks review asli.\n"
-            "- **Processing Time:** Waktu komputasi ekstraksi kalimat per metode pada perangkat lokal."
-        )
-
-
 def _json_export_frame(name: str) -> pd.DataFrame:
     payload = read_json(name)
     if not payload:
@@ -1889,7 +1507,10 @@ st.markdown('<div class="hero"><h1>Kredivo Review Intelligence</h1><p>Topic disc
 
 cfg = load_config()
 status = read_json("run_status.json")
-cfg["selected_model"] = read_json("model_selection.json").get("selected_model")
+cfg["selected_model"] = (
+    read_json("model_selection.json").get("selected_model")
+    or cfg.get("selected_summary_model", "TextRank + MMR")
+)
 cfg["embedding_model"] = status.get("embedding_model") or cfg.get("embedding_model")
 topics = read_csv("topics.csv")
 keywords = read_csv("topic_keywords_ctfidf.csv")
@@ -1907,7 +1528,6 @@ PAGES = [
     "Dataset Manager",
     "Topic Explorer",
     "Analyze New Reviews",
-    "Perbandingan & Evaluasi Model",
     "Review Explorer & Data Audit",
     "Pipeline Audit & Gap Analysis",
 ]
@@ -1918,11 +1538,13 @@ with st.sidebar:
     st.divider()
     st.header("Kontrol Pipeline")
     st.caption(f"Dataset aktif: `{cfg.get('dataset_path', 'data/kredivo_reviews_50k.csv')}`")
-    force_embedding_benchmark = st.checkbox("Benchmark ulang seluruh kandidat embedding", value=False, help="Aktifkan jika ingin mengulang perbandingan lima embedding meskipun dataset dan konfigurasi tidak berubah.")
+    st.caption(
+        "Pipeline utama langsung mengeksekusi 1 arsitektur pemenang hasil evaluasi luar sistem (tanpa perbandingan ulang)."
+    )
     if st.button("Jalankan Pipeline NLP", type="primary", **_W_BUTTON):
         try:
-            with st.spinner("Menjalankan audit data, BERTopic, summarization, dan evaluasi..."):
-                run_res = run_pipeline(force_embedding_benchmark=force_embedding_benchmark)
+            with st.spinner("Menjalankan audit data, BERTopic, dan extractive summarization..."):
+                run_res = run_pipeline()
             st.session_state.pop("new_review_analysis", None)
             st.cache_data.clear()
             st.cache_resource.clear()
@@ -1935,10 +1557,12 @@ with st.sidebar:
 
     st.divider()
     model_ready = (OUTPUT_DIR / "bertopic_model").exists()
+    emb_short = str(cfg.get("embedding_model") or "").split("/")[-1]
     st.caption(f"Artifact BERTopic: {'Tersedia' if model_ready else 'Belum tersedia'}")
     st.caption(f"Audit Severity: {'Lulus' if audit.get('passed') else 'Belum lulus'}")
     eval_info = get_evaluation_status_summary(OUTPUT_DIR)
-    st.caption(f"Model terpilih: {cfg.get('selected_model') or 'Belum dipilih'}")
+    st.caption(f"Embedding aktif: {emb_short or '-'}")
+    st.caption(f"Model terpilih: {cfg.get('selected_model') or 'TextRank + MMR'}")
     st.caption(f"Evaluasi ROUGE: {'Tersedia' if eval_info['rouge_available'] else 'Menunggu reference summary'}")
 
 if topics.empty and page == "Overview":
@@ -1950,30 +1574,27 @@ if topics.empty and page == "Overview":
         c2.metric("Duplikat teks persis", f"{initial['exact_duplicate_content_extra']:,}")
         c3.metric("Dokumen unik informatif", f"{initial['informative_unique_normalized']:,}")
         st.caption("Audit awal CSV. Distribusi topik dan model produksi belum tersedia.")
-        st.info("Buka halaman Perbandingan & Evaluasi Model untuk melihat benchmark sampel awal.")
     st.info("Jalankan Pipeline NLP dari sidebar untuk menghasilkan topik dan ringkasan.")
     st.stop()
 
-if topics.empty and page not in ["Analyze New Reviews", "Perbandingan & Evaluasi Model", "Dataset Manager", "Pipeline Audit & Gap Analysis"]:
+if topics.empty and page not in ["Analyze New Reviews", "Dataset Manager", "Pipeline Audit & Gap Analysis"]:
     st.info(
         "Belum ada hasil pipeline. Pilih tombol **Jalankan Pipeline NLP** di panel kiri atau jalankan `python scripts/run_pipeline.py` dari folder proyek."
     )
     st.stop()
 
 if page == "Overview":
-    render_overview(status, quality, topics, summaries)
+    render_overview(status, quality, topics, summaries, cfg)
 elif page == "Dataset Manager":
     render_dataset_manager()
 elif page == "Pipeline Audit & Gap Analysis":
     render_pipeline_gap_analysis()
 elif page == "Topic Explorer":
     if not cfg.get("selected_model") or summaries.empty or sources.empty:
-        st.warning("Ringkasan model terpilih belum tersedia. Periksa halaman evaluasi.")
+        st.warning("Ringkasan model terpilih belum tersedia. Jalankan Pipeline NLP terlebih dahulu.")
     else:
         render_topic_explorer(topics, keywords, summaries, sources, reviews, audit)
 elif page == "Analyze New Reviews":
     render_analyze_new_reviews(topics, keywords, cfg)
-elif page == "Perbandingan & Evaluasi Model":
-    render_compare_models(topics, keywords, reviews, cfg)
 elif page == "Review Explorer & Data Audit":
     render_review_explorer_and_audit(reviews, topics, quality, audit)

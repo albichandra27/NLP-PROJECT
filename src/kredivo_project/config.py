@@ -16,6 +16,7 @@ DEFAULT_CONFIG = {
     "max_fit_docs": 12000,
     "transform_batch_size": 512,
     "embedding_model": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+    "selected_summary_model": "TextRank + MMR",
     "embedding_candidates": [
         "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
         "LazarusNLP/all-indo-e5-small-v4",

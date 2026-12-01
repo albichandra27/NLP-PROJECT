@@ -40,11 +40,11 @@ PANDUAN CEPAT DARI NOL - KREDIVO TOPIC-BASED SUMMARIZATION
 
 5. LANGKAH DI DASHBOARD:
    a. Buka **Dataset Manager**, unggah dataset CSV/XLSX (atau pakai dataset bawaan `data/kredivo_reviews_50k.csv`), lalu petakan kolom teks/ID/metadata.
-   b. Klik **Jalankan Pipeline NLP** di sidebar kiri. Pipeline otomatis membuat template anotasi dan benchmark 5 kandidat embedding.
-   c. Untuk Accuracy/Macro-F1 tervalidasi: isi `manual_issue_category` di template anotasi, set `reviewed=true`, unggah kembali di Dataset Manager, lalu jalankan ulang pipeline.
-   d. Periksa hasil di **Perbandingan & Evaluasi Model**, **Topic Explorer**, **Analyze New Reviews**, dan **Pipeline Audit & Gap Analysis**.
-   e. Isi ringkasan acuan manusia (`outputs/reference_summaries_template.csv`) dan skor evaluasi manusia (`outputs/human_evaluation_template.csv`) sebelum melaporkan ROUGE, BERTScore, atau faithfulness.
+   b. Klik **Jalankan Pipeline NLP** di sidebar kiri untuk mengeksekusi pipeline produksi secara langsung menggunakan model pemenang (`MiniLM-L12-v2` + `TextRank + MMR`).
+   c. *(Opsional)* Jika ingin menjalankan komparasi multi-model (5 embedding & 4 summarizer) di luar antarmuka utama, jalankan `python scripts/run_benchmarks.py` atau `python scripts/run_pipeline.py --with-benchmarks`.
+   d. Periksa hasil di ke-6 halaman dashboard: **Overview**, **Dataset Manager**, **Topic Explorer**, **Analyze New Reviews**, **Review Explorer & Data Audit**, dan **Pipeline Audit & Gap Analysis**.
+   e. Isi ringkasan acuan manusia (`outputs/reference_summaries_template.csv`) dan (opsional) skor evaluasi manusia (`outputs/human_evaluation_template.csv`) sebelum melaporkan ROUGE, BERTScore, atau faithfulness.
    f. Unduh hasil CSV dari `outputs/` atau ekspor `.xlsx` dari **Dataset Manager**.
 
-Lihat `README.md` dan `docs/AI_ENGINEERING_REVISED_PIPELINE.md` untuk detail lengkap.
+Lihat `README.md` dan `config.json` untuk detail lengkap arsitektur dan konfigurasi.
 Penting: model embedding tanpa label topik manual yang berstatus `reviewed=true` adalah seleksi provisional unsupervised dan tidak boleh diklaim sebagai pemenang akurasi tervalidasi.

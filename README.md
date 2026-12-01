@@ -31,8 +31,9 @@ Sebelum mulai, pastikan perangkat memenuhi spesifikasi berikut:
    - Tunggu ~4–11 menit saat unduh & pasang paket (`.venv`) sampai browser otomatis membuka `http://localhost:8501`. *(Jangan tutup jendela hitam terminal selama dashboard dipakai.)*
 4. **Di dalam dashboard Streamlit (kondisi awal masih kosong/bersih):**
    - *(Opsional)* Klik **Dataset Manager** di sidebar kiri jika ingin mengunggah dataset CSV/XLSX lain (kalau tidak upload, otomatis memakai dataset bawaan `data/kredivo_reviews_50k.csv`).
-   - Klik tombol **Jalankan Pipeline NLP** di sidebar kiri untuk memproses data dari awal (proses pertama mengunduh model Hugging Face dan memakan waktu ±1–2 jam di CPU; pasang charger dan matikan auto-sleep laptop).
-   - Setelah selesai, klik halaman **Overview**, **Topic Explorer**, **Analyze New Reviews** (bisa klik **Isi Contoh Demo** → **Analyze Manual Reviews**), **Perbandingan & Evaluasi Model**, **Review Explorer & Data Audit**, dan **Pipeline Audit & Gap Analysis**.
+   - Klik tombol **Jalankan Pipeline NLP** di sidebar kiri untuk menjalankan pipeline produksi secara langsung menggunakan arsitektur pemenang (**`paraphrase-multilingual-MiniLM-L12-v2` + `TextRank + MMR`**) tanpa mengulang proses komparasi multi-model (proses pertama mengunduh model Hugging Face; pasang charger dan matikan auto-sleep laptop).
+   - *(Opsional — untuk eksperimen komparasi eksternal)* Jalankan `python scripts/run_benchmarks.py` (atau `python scripts/run_pipeline.py --with-benchmarks`) di terminal bila ingin menjalankan ulang perbandingan 5 kandidat embedding dan 4 metode summarization secara terpisah di luar antarmuka utama.
+   - Setelah selesai, klik 6 halaman utama di sidebar: **Overview** (dilengkapi kartu **Arsitektur Terbaik Aktif**), **Dataset Manager**, **Topic Explorer**, **Analyze New Reviews** (bisa klik **Isi Contoh Demo** → **Analyze Manual Reviews**), **Review Explorer & Data Audit**, dan **Pipeline Audit & Gap Analysis**.
 5. **Membuka ulang di hari berikutnya:** setelah `.venv` sudah terpasang, cukup **klik dua kali `run_dashboard_windows.bat`** untuk langsung membuka dashboard. *(Jika baru `git pull` dari GitHub dan ada update dependensi, baru klik `run_windows.bat` lagi.)*
 
 ---
@@ -122,7 +123,8 @@ streamlit run app.py
 ### Langkah 4 — Menjalankan Ulang di Sesi Berikutnya & Update dari GitHub
 Setelah `.venv` terpasang sekali, Anda tidak perlu setup ulang:
 - **Buka dashboard saja:** klik dua kali `run_dashboard_windows.bat` (Windows) atau jalankan `.venv/bin/python -m streamlit run app.py` (Linux/macOS).
-- **Jalankan pipeline NLP lewat terminal:** klik dua kali `run_pipeline_windows.bat` atau jalankan `python scripts/run_pipeline.py`.
+- **Jalankan pipeline NLP produksi lewat terminal:** klik dua kali `run_pipeline_windows.bat` atau jalankan `python scripts/run_pipeline.py`.
+- **Jalankan benchmark multi-model eksternal (opsional):** `python scripts/run_benchmarks.py` (atau `python scripts/run_pipeline.py --with-benchmarks`).
 - **Jalankan unit test:** aktifkan `.venv`, lalu jalankan `pytest`.
 - **Saat ada update baru di GitHub (`git pull`):**
   - `.venv/`, cache model Hugging Face, dan folder `outputs/` di laptop Anda **tidak terhapus**.
@@ -136,13 +138,12 @@ Setelah `.venv` terpasang sekali, Anda tidak perlu setup ulang:
 
 1. Buka halaman **Dataset Manager** (dataset bawaan `data/kredivo_reviews_50k.csv` sudah tersedia, atau unggah dataset CSV/XLSX Anda sendiri dan petakan kolom teks/ID/metadata).
 2. Tinjau ringkasan jumlah baris awal, ulasan kosong, duplikasi ternormalisasi, dokumen unik, dan profil pujian generik. File dataset asli tidak akan ditimpa.
-3. Klik **Jalankan Pipeline NLP** pada sidebar kiri. Untuk dataset baru atau konfigurasi baru, pipeline otomatis membandingkan 5 kandidat embedding.
-   - *Tips sebelum menjalankan pipeline pertama kali:* pasang charger laptop, matikan auto-sleep, pastikan internet stabil untuk mengunduh model Hugging Face (~3,5–4,2 GB cache), dan tutup aplikasi berat lain bila RAM 8 GB. Benchmark pertama di CPU memakan ±1–2 jam (melatih hingga 6.000 dokumen per kandidat, mengevaluasi hingga 1.500 dokumen validation dan 1.500 dokumen test per kandidat, lalu melakukan refit model produksi pada seluruh dokumen unik informatif).
-4. Pipeline membuat `outputs/topic_annotation_template.csv`. Jika membutuhkan **Accuracy / Macro-F1 tervalidasi**, isi `manual_issue_category`, ubah `reviewed=true` pada baris yang selesai, unggah ulang melalui **Dataset Manager**, lalu jalankan pipeline ulang. Baris tanpa `reviewed=true` ditolak sebagai label emas.
-5. Pipeline membandingkan 4 metode extractive summarization pada dokumen validation yang sama dan memilih satu metode produksi berdasarkan candidate coverage, keyword coverage, diversity, topic alignment, runtime, dan exact source evidence.
-6. Buka **Perbandingan & Evaluasi Model**, **Topic Explorer**, **Analyze New Reviews**, **Review Explorer & Data Audit**, dan **Pipeline Audit & Gap Analysis** untuk memeriksa topik, kata kunci c-TF-IDF, ringkasan, `reviewId` sumber, outlier (`-1`), dan temuan audit.
-7. Untuk menghitung **ROUGE** dan **BERTScore**, isi `outputs/reference_summaries_template.csv` dengan ringkasan acuan tulisan manusia berdasarkan `outputs/reference_examples.csv`, lalu jalankan ulang pipeline. Lengkapi juga `outputs/human_evaluation_template.csv` untuk penilaian kualitas semantik dan faithfulness oleh manusia.
-8. Unduh hasil per file CSV di folder `outputs/` atau ekspor workbook Excel (`.xlsx`) multi-sheet dari **Dataset Manager**.
+3. Klik **Jalankan Pipeline NLP** pada sidebar kiri untuk mengeksekusi pipeline produksi secara deterministik dengan model pemenang hasil seleksi eksternal (**`paraphrase-multilingual-MiniLM-L12-v2`** + **`TextRank + MMR`**, tanpa mekanisme fallback ke metode baseline lemah).
+   - *Tips sebelum menjalankan pipeline pertama kali:* pasang charger laptop, matikan auto-sleep, pastikan internet stabil untuk mengunduh model Hugging Face (~1–2 GB untuk model produksi; hingga ~3,5–4,2 GB bila menjalankan semua kandidat benchmark), dan tutup aplikasi berat lain bila RAM 8 GB.
+4. *(Opsional — untuk eksperimen perbandingan eksternal)* Jalankan `python scripts/run_benchmarks.py` (atau `python scripts/run_pipeline.py --with-benchmarks`) untuk mengevaluasi 5 kandidat embedding (melatih hingga 6.000 dokumen dan menguji 1.500 validation + 1.500 test per kandidat) serta 4 metode extractive summarization pada split validation/test yang sama, sekaligus menyiapkan `outputs/topic_annotation_template.csv`.
+5. Buka ke-6 halaman dashboard (**Overview**, **Dataset Manager**, **Topic Explorer**, **Analyze New Reviews**, **Review Explorer & Data Audit**, dan **Pipeline Audit & Gap Analysis**) untuk memeriksa kartu **Arsitektur Terbaik Aktif**, topik BERTopic, kata kunci c-TF-IDF, ringkasan `TextRank + MMR`, keterlacakan `reviewId` sumber, outlier (`-1`), serta temuan audit kualitas data.
+6. Untuk mengevaluasi atau memperbarui **ROUGE** dan **BERTScore**, isi `outputs/reference_summaries_template.csv` dengan ringkasan acuan tulisan manusia berdasarkan `outputs/reference_examples.csv`, lalu unggah melalui halaman **Dataset Manager** (atau jalankan evaluasi terpisah lewat `outputs/`). Lengkapi pula `outputs/human_evaluation_template.csv` bila ingin menambahkan penilaian skala Likert 1–5 atas groundedness/relevance/coherence.
+7. Unduh hasil per file CSV di folder `outputs/` atau ekspor workbook Excel (`.xlsx`) multi-sheet dari **Dataset Manager**.
 
 ---
 
@@ -150,10 +151,10 @@ Setelah `.venv` terpasang sekali, Anda tidak perlu setup ulang:
 
 - Upload dataset CSV/XLSX serta pemetaan kolom teks review, ID review, dan metadata opsional.
 - Audit kualitas data, deteksi duplikasi ternormalisasi, serta pelacakan `reviewId` dan varian teks asli.
-- Topic clustering pada ulasan informatif dengan BERTopic + ekstraksi kata kunci c-TF-IDF.
-- Sentence-level topic alignment sebelum pemilihan kalimat ringkasan.
-- Perbandingan 4 metode extractive summarization (`TF-IDF Sentence Ranking`, `TextRank`, `TextRank + MMR`, `Semantic TextRank + MMR`) dan 5 arsitektur sentence embedding.
-- Pencatatan gap pipeline otomatis & form temuan manual pada dashboard.
+- Topic clustering pada ulasan informatif dengan BERTopic (`MiniLM-L12-v2`) + ekstraksi kata kunci c-TF-IDF & rule-based domain topic labeling.
+- Eksekusi langsung arsitektur peringkasan pemenang **`TextRank + MMR`** secara deterministik (dengan Sentence-Level Topic Alignment, anti-redundansi, dan 100% keterlacakan `reviewId`, tanpa fallback baseline lemah).
+- Skrip benchmark eksternal terpisah (`scripts/run_benchmarks.py`) untuk membandingkan 5 arsitektur sentence embedding dan 4 metode extractive summarization (`TF-IDF Sentence Ranking`, `TextRank`, `TextRank + MMR`, `Semantic TextRank + MMR`) di luar antarmuka utama.
+- Pencatatan gap pipeline otomatis & form temuan manual pada dashboard **Pipeline Audit & Gap Analysis**.
 - Ekspor workbook XLSX multi-sheet untuk hasil NLP, evaluasi model, dan audit pipeline.
 
 ---

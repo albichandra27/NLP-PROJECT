@@ -57,7 +57,117 @@ def _quality_markdown(q: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def run_pipeline(config_path: Path | None = None, dataset_override: Path | None = None, force_embedding_benchmark: bool = False) -> dict:
+def _resolve_embedding_model(
+    docs: pd.DataFrame,
+    cfg: dict,
+    out: Path,
+    run_benchmarks: bool,
+) -> tuple[dict, str]:
+    """Resolve the active embedding model without silent fallback on benchmark runs."""
+    embedding_selection_path = out / "embedding_model_selection.json"
+    current_fingerprint = dataset_fingerprint(docs, cfg)
+
+    if run_benchmarks:
+        LOGGER.info("Menjalankan benchmark embedding eksternal untuk %s kandidat.", len(cfg.get("embedding_candidates", [])))
+        embedding_selection = run_embedding_benchmark(docs, cfg, out)
+        selected = str(embedding_selection.get("selected_embedding_model") or "").strip()
+        if not selected:
+            raise RuntimeError("Benchmark embedding gagal menghasilkan model pemenang yang valid.")
+        embedding_selection["dataset_fingerprint"] = current_fingerprint
+        status = str(embedding_selection.get("status", "benchmark_completed"))
+        embedding_selection_path.write_text(
+            json.dumps(embedding_selection, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        cfg["embedding_model"] = selected
+        return embedding_selection, status
+
+    selected_embedding = str(cfg.get("embedding_model") or "").strip()
+    if not selected_embedding:
+        raise ValueError("embedding_model pada konfigurasi belum ditentukan.")
+
+    if embedding_selection_path.exists():
+        try:
+            existing = json.loads(embedding_selection_path.read_text(encoding="utf-8"))
+            if (
+                existing.get("selected_embedding_model") == selected_embedding
+                and existing.get("dataset_fingerprint") == current_fingerprint
+            ):
+                return existing, str(existing.get("status", "selected_from_config"))
+        except Exception as exc:
+            LOGGER.warning("Metadata seleksi embedding sebelumnya tidak terbaca: %s", exc)
+
+    embedding_selection = {
+        "selected_embedding_model": selected_embedding,
+        "dataset_fingerprint": current_fingerprint,
+        "status": "selected_from_config",
+        "selection_basis": "Fixed winning embedding from external benchmark (not re-run in production pipeline).",
+    }
+    embedding_selection_path.write_text(
+        json.dumps(embedding_selection, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    return embedding_selection, "selected_from_config"
+
+
+def _resolve_summary_model(
+    evaluation_assignments: pd.DataFrame,
+    evaluation_keywords: pd.DataFrame,
+    out: Path,
+    cfg: dict,
+    evaluation_embedding_model,
+    run_benchmarks: bool,
+) -> tuple[str, dict]:
+    """Resolve the single production summarizer without falling back to a weaker baseline."""
+    selection_path = out / "model_selection.json"
+    if run_benchmarks:
+        selection = run_benchmark(
+            evaluation_assignments,
+            evaluation_keywords,
+            out,
+            cfg,
+            embedding_model=evaluation_embedding_model,
+        )
+        selected_model = str(selection.get("selected_model") or "").strip()
+        if not selected_model:
+            raise RuntimeError(
+                "Benchmark validation tidak menghasilkan metode summarization pemenang yang memenuhi exact_evidence_rate = 100%."
+            )
+        return selected_model, selection
+
+    configured_model = str(cfg.get("selected_summary_model") or "TextRank + MMR").strip()
+    if not configured_model:
+        raise ValueError("selected_summary_model pada konfigurasi belum ditentukan.")
+
+    if selection_path.exists():
+        try:
+            existing = json.loads(selection_path.read_text(encoding="utf-8"))
+            if existing.get("selected_model") == configured_model and not str(existing.get("status", "")).startswith("fallback"):
+                return configured_model, existing
+        except Exception as exc:
+            LOGGER.warning("Metadata seleksi summarizer sebelumnya tidak terbaca: %s", exc)
+
+    selection = {
+        "selected_model": configured_model,
+        "status": "selected_from_config",
+        "selection_basis": (
+            "Fixed winning production summarizer selected from external validation & ROUGE experiments "
+            "(not re-benchmarked in production pipeline)."
+        ),
+        "test_used_for_selection": False,
+    }
+    selection_path.write_text(json.dumps(selection, indent=2, ensure_ascii=False), encoding="utf-8")
+    return configured_model, selection
+
+
+def run_pipeline(
+    config_path: Path | None = None,
+    dataset_override: Path | None = None,
+    run_benchmarks: bool = False,
+) -> dict:
+    """Execute the production NLP pipeline using one winning embedding & summarizer.
+
+    Multi-model benchmarks are separated cleanly outside the main system and only run
+    when ``run_benchmarks=True`` (e.g., via ``scripts/run_benchmarks.py``).
+    """
     cfg = load_config(config_path)
     out = OUTPUT_DIR
     out.mkdir(parents=True, exist_ok=True)
@@ -79,7 +189,7 @@ def run_pipeline(config_path: Path | None = None, dataset_override: Path | None 
     )
     docs = make_unique_documents(reviews)
 
-    # Make a human-label template available before the architecture benchmark.
+    # Make a human-label template available for external evaluation workflows.
     create_topic_annotation_template(
         reviews, out / "topic_annotation_template.csv",
         sample_size=int(cfg.get("topic_annotation_sample_size", 600)),
@@ -87,53 +197,8 @@ def run_pipeline(config_path: Path | None = None, dataset_override: Path | None 
         annotation_path=annotation_path,
     )
 
-    # Benchmark candidate embeddings automatically for a new/changed dataset.
-    # The validation partition selects the architecture; test is report-only.
-    embedding_selection_path = out / "embedding_model_selection.json"
-    embedding_selection = {}
-    embedding_selection_status = "benchmark_required"
-    current_fingerprint = dataset_fingerprint(docs, cfg)
-    if embedding_selection_path.exists() and not force_embedding_benchmark:
-        try:
-            embedding_selection = json.loads(embedding_selection_path.read_text(encoding="utf-8"))
-            if (
-                embedding_selection.get("selected_embedding_model")
-                and embedding_selection.get("dataset_fingerprint") == current_fingerprint
-            ):
-                embedding_selection_status = str(embedding_selection.get("status", "benchmark_selection"))
-            else:
-                embedding_selection = {}
-        except Exception as exc:
-            embedding_selection_status = "selection_file_unreadable"
-            LOGGER.warning("Hasil benchmark embedding tidak dapat dibaca: %s", exc)
-            embedding_selection = {}
-
-    if force_embedding_benchmark or not embedding_selection.get("selected_embedding_model"):
-        LOGGER.info("Menjalankan benchmark embedding untuk %s kandidat.", len(cfg.get("embedding_candidates", [])))
-        try:
-            embedding_selection = run_embedding_benchmark(docs, cfg, out)
-            embedding_selection_status = str(embedding_selection.get("status", "benchmark_completed"))
-            (out / "embedding_model_selection.json").write_text(
-                json.dumps(embedding_selection, indent=2, ensure_ascii=False), encoding="utf-8"
-            )
-        except Exception as exc:
-            embedding_selection_status = "benchmark_failed_fallback"
-            embedding_selection = {
-                "selected_embedding_model": None,
-                "dataset_fingerprint": current_fingerprint,
-                "status": embedding_selection_status,
-                "error": f"{type(exc).__name__}: {exc}",
-            }
-            (out / "embedding_model_selection.json").write_text(
-                json.dumps(embedding_selection, indent=2, ensure_ascii=False), encoding="utf-8"
-            )
-            LOGGER.exception("Benchmark embedding gagal; gunakan baseline konfigurasi.")
-
-    if embedding_selection.get("selected_embedding_model"):
-        cfg["embedding_model"] = str(embedding_selection["selected_embedding_model"])
-        LOGGER.info("Menggunakan embedding hasil benchmark: %s", cfg["embedding_model"])
-    else:
-        LOGGER.warning("Tidak ada embedding pemenang yang valid. Menggunakan baseline konfigurasi: %s", cfg.get("embedding_model"))
+    embedding_selection, embedding_selection_status = _resolve_embedding_model(docs, cfg, out, run_benchmarks=run_benchmarks)
+    LOGGER.info("Menggunakan embedding produksi terpilih: %s", cfg["embedding_model"])
 
     quality = build_quality_report(reviews, docs)
     (out / "data_quality_report.json").write_text(json.dumps(quality, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -150,8 +215,7 @@ def run_pipeline(config_path: Path | None = None, dataset_override: Path | None 
     )
     (out / "label_audit_status.json").write_text(json.dumps(audit_status, indent=2, ensure_ascii=False), encoding="utf-8")
 
-    # Stage 1: evaluation model trained only on the oldest train partition.
-    # It is never used as the final production artifact.
+    # Stage 1: evaluation partition model trained on train split for chronological split metrics & offline eval artifacts.
     evaluation_cfg = dict(cfg)
     evaluation_cfg["save_topic_model"] = False
     evaluation_assignments, evaluation_model, evaluation_topics, evaluation_keywords = fit_and_assign_topics(docs, evaluation_cfg, out)
@@ -161,15 +225,13 @@ def run_pipeline(config_path: Path | None = None, dataset_override: Path | None 
     create_topic_quality_template(evaluation_assignments, evaluation_topics, out, cfg)
     create_reference_templates(evaluation_assignments, evaluation_topics, out, cfg)
 
-    # Stage 2: choose one summarizer on validation. Test is report-only.
+    # Stage 2: resolve single production summarizer (benchmark runs only when run_benchmarks=True).
     evaluation_embedding_model = unwrap_sentence_transformer(getattr(evaluation_model, "embedding_model", None))
-    selection = run_benchmark(evaluation_assignments, evaluation_keywords, out, cfg, embedding_model=evaluation_embedding_model)
-    selected_model = selection.get("selected_model")
-    if not selected_model:
-        selected_model = str(cfg.get("fallback_summary_model", "TF-IDF Sentence Ranking"))
-        selection["selected_model"] = selected_model
-        selection["status"] = "fallback_baseline_due_to_insufficient_validation_evidence"
-        (out / "model_selection.json").write_text(json.dumps(selection, indent=2, ensure_ascii=False), encoding="utf-8")
+    selected_model, selection = _resolve_summary_model(
+        evaluation_assignments, evaluation_keywords, out, cfg,
+        evaluation_embedding_model=evaluation_embedding_model,
+        run_benchmarks=run_benchmarks,
+    )
 
     eval_status = run_evaluation(
         evaluation_assignments, evaluation_topics, evaluation_keywords, out, cfg,

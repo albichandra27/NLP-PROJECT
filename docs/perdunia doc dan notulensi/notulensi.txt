@@ -1,8 +1,0 @@
-Embedding terpilih (validation proxy): sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2 (0,6202). Summarizer terpilih (validation & test): TextRank + MMR (validation 0,6244; test 0,6240) karena paling unggul dari 4 metode pembanding.
-5 kandidat model SentenceTransformer: paraphrase-multilingual-MiniLM-L12-v2, LazarusNLP/all-indo-e5-small-v4, LazarusNLP/all-nusabert-base-v4, intfloat/multilingual-e5-base, paraphrase-multilingual-mpnet-base-v2.
-
-Topic Modeling BERTopic (topics.py): Mengubah teks menjadi vektor embedding → reduksi dimensi dengan UMAP → clustering dengan HDBSCAN → ekstraksi kata kunci tiap topik dengan c-TF-IDF.
-Stage 1 (Evaluasi): dilatih hanya di train split (18.642 dokumen) untuk menguji validation (3.994) dan test (3.994) tanpa kebocoran data (chronological group split 70:15:15).
-Stage 3 (Produksi): arsitektur terpilih di-refit pada seluruh 26.630 dokumen unik informatif → menghasilkan 116 topik dan 8.562 outlier (-1) serta 15.236 ulasan pujian generik (-2), lalu disimpan ke outputs/bertopic_model/.
-Extractive Summarization & Seleksi (summarization.py, benchmark.py): Membandingkan 4 metode (TF-IDF Sentence Ranking, TextRank, TextRank + MMR, Semantic TextRank + MMR) di validation, memilih pemenang (TextRank + MMR), dengan penyaringan fragmen (< 3 token konten), pencegahan duplikat dekat, dan pembersihan emoji pada tampilan ringkasan sambil mempertahankan 100% keterlacakan ke reviewId asli.
-Inferensi Real-Time di Dashboard (inference.py): Khusus di halaman Analyze New Reviews, saat Anda mengetik ulasan baru (atau klik Isi Contoh Demo) maupun upload CSV/XLSX baru, dashboard memakai model tersimpan outputs/bertopic_model/ + SentenceTransformer untuk memprediksi topik dan merangkum ulasan baru secara langsung.
