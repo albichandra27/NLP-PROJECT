@@ -5,11 +5,17 @@ This module only converts pipe-delimited c-TF-IDF keywords into concise Indonesi
 topic titles and marks pure applause/slang-reaction clusters so the dashboard can
 highlight substantive product, service, and financial-issue topics by default.
 """
+# ==============================================================================
+# Pelabelan topik otomatis pasca-BERTopic:
+# Mengubah kata kunci mentah c-TF-IDF menjadi judul topik Bahasa Indonesia yang
+# mudah dibaca serta memisahkan klaster pujian umum vs klaster isu substantif.
+# ==============================================================================
 from __future__ import annotations
 
 import re
 import pandas as pd
 
+# Token pujian/ekspresi umum non-isu untuk mendeteksi klaster yang hanya berisi apresiasi ringan
 _GENERIC_REACTION_TOKENS = {
     "bagus", "bgus", "bguss", "baik", "baikk", "baik2", "mantap", "mantapp",
     "mantab", "mantep", "manteb", "mantp", "mantaapp", "matapp", "mantul",
@@ -172,10 +178,12 @@ _PRAISE_SUBTHEME_RULES: list[tuple[str, tuple[str, ...]]] = [
 
 
 def _parse_keyword_list(keywords: str) -> list[str]:
+    # Pecah string kata kunci dipisahkan pipe ("a | b | c") menjadi list terurut
     return [part.strip() for part in str(keywords or "").split("|") if part.strip()]
 
 
 def _extract_tokens(kw_list: list[str]) -> list[str]:
+    # Ekstrak seluruh kata alfanumerik dari frasa kata kunci untuk pencocokan tingkat token
     tokens: list[str] = []
     for phrase in kw_list:
         for tok in re.findall(r"\w+", phrase.casefold(), flags=re.UNICODE):
@@ -184,6 +192,7 @@ def _extract_tokens(kw_list: list[str]) -> list[str]:
 
 
 def _match_rule_score(kw_list: list[str], tokens_set: set[str], candidates: tuple[str, ...]) -> int:
+    # Beri bobot lebih tinggi (+2) untuk kecocokan frasa multi-kata dibanding kata tunggal (+1)
     phrases_set = {p.casefold() for p in kw_list}
     joined = " | ".join(phrases_set)
     score = 0
@@ -223,6 +232,7 @@ def _clean_keyword_fallback(keywords: str, prefix: str = "") -> str:
 
 
 def _is_top_keywords_pure_praise(kw_list: list[str]) -> bool:
+    # Cek apakah 4 kata kunci teratas didominasi kata pujian tanpa sinyal keluhan/fitur nyata
     top_phrases = kw_list[:4]
     top_tokens = _extract_tokens(top_phrases)
     if not top_tokens:
@@ -278,6 +288,7 @@ def format_topic_label(keywords: str, topic_id: int = 0) -> str:
         return "Topik tanpa kata kunci"
     tokens_set = set(_extract_tokens(kw_list))
 
+    # Gunakan aturan subtema pujian untuk klaster praise_reaction, atau aturan isu untuk klaster substantif
     if classify_topic_kind(keywords, tid) == "praise_reaction":
         best_praise: str | None = None
         best_praise_score = 0

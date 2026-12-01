@@ -1,8 +1,14 @@
+# ==============================================================================
+# Modul audit kualitas label manusia (fail-closed):
+# Menyusun sampel seimbang per kelas, menghitung kesepakatan anotasi manual vs
+# label bawaan CSV (overall & macro agreement), serta menggabungkan upload UI.
+# ==============================================================================
 from __future__ import annotations
 import json
 from pathlib import Path
 import pandas as pd
 
+# Struktur kolom wajib untuk worksheet/CSV audit label manual
 AUDIT_COLUMNS = [
     "reviewId", "content", "score", "issue_category", "severity_level",
     "manual_issue_category", "manual_severity_level", "reviewed", "reviewer_notes"
@@ -27,6 +33,7 @@ def create_audit_sample(
     Existing work is preserved once any row has been manually reviewed. A blank
     sample from an older package version is regenerated to improve class coverage.
     """
+    # Jaga progres review yang sudah pernah diisi agar tidak tertimpa saat pipeline dijalankan ulang
     if path.exists():
         existing = pd.read_csv(path, keep_default_na=False)
         reviewed = existing.get("reviewed", pd.Series(dtype=str)).astype(str).str.casefold().isin({"true", "1", "yes", "ya"})
@@ -42,6 +49,7 @@ def create_audit_sample(
     selected: set[int] = set()
 
     def enforce_minimum(column: str, minimum: int) -> None:
+        # Pastikan tiap kelas minoritas mendapat jatah sampel minimum terlebih dahulu
         if column not in frame:
             return
         for _, group in frame.groupby(column, dropna=False, sort=True):
@@ -56,6 +64,7 @@ def create_audit_sample(
     enforce_minimum("issue_category", min_per_issue_category)
     enforce_minimum("severity_level", min_per_severity)
 
+    # Lengkapi sisa kuota sample_size secara acak dari dokumen yang belum terpilih
     target = min(max(int(sample_size), len(selected)), len(frame))
     remaining = frame.loc[~frame.index.isin(selected)]
     needed = target - len(selected)
@@ -75,6 +84,7 @@ def create_audit_sample(
 
 
 def _class_agreement(frame: pd.DataFrame, reference_col: str, manual_col: str) -> dict:
+    # Hitung ukuran sampel (n) dan tingkat kesepakatan per kelas label
     details = {}
     for label, group in frame.groupby(reference_col, dropna=False, sort=True):
         label_text = str(label)
@@ -89,6 +99,7 @@ def evaluate_label_audit(
     min_class_agreement: float = 0.70,
     min_class_support: int = 10,
 ) -> dict:
+    # Mode fail-closed: default passed=False sampai semua baris diaudit & memenuhi ambang
     status = {
         "status": "not_audited",
         "passed": False,
@@ -118,6 +129,7 @@ def evaluate_label_audit(
     if any(c not in df.columns for c in required):
         status["reason"] = "Kolom label sistem atau label manual belum lengkap."
         return status
+    # Seluruh baris audit harus bertanda reviewed=true dan label manualnya terisi penuh
     complete = (
         reviewed
         & df["manual_issue_category"].astype(str).str.strip().ne("")
@@ -133,6 +145,7 @@ def evaluate_label_audit(
     checked["severity_level"] = checked["severity_level"].astype(str).str.strip()
     checked["manual_severity_level"] = checked["manual_severity_level"].astype(str).str.strip()
 
+    # Hitung micro & macro agreement serta cek apakah ada kelas di bawah dukungan/akurasi minimum
     issue_agree = float((checked["issue_category"] == checked["manual_issue_category"]).mean())
     severity_agree = float((checked["severity_level"] == checked["manual_severity_level"]).mean())
     issue_details = _class_agreement(checked, "issue_category", "manual_issue_category")
@@ -186,6 +199,7 @@ def evaluate_label_audit(
 
 
 def save_audit_status(path: Path, status: dict) -> None:
+    # Simpan status audit label ke JSON agar terbaca oleh dashboard dan pipeline_audit
     path.write_text(json.dumps(status, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
@@ -205,6 +219,7 @@ def merge_and_evaluate_uploaded_audit(uploaded_df: pd.DataFrame, output_dir: Pat
     if up.empty:
         raise ValueError("Tidak ada baris dengan reviewId valid pada file audit.")
 
+    # Gabungkan hasil audit ke label_audit_sample.csv eksisting berdasarkan reviewId
     if audit_path.exists() and audit_path.stat().st_size > 0:
         base = pd.read_csv(audit_path, keep_default_na=False)
         base["reviewId"] = base["reviewId"].astype(str).str.strip()
@@ -238,6 +253,7 @@ def merge_and_evaluate_uploaded_audit(uploaded_df: pd.DataFrame, output_dir: Pat
     output_dir.mkdir(parents=True, exist_ok=True)
     base.to_csv(audit_path, index=False, encoding="utf-8-sig")
 
+    # Hitung ulang kelayakan label dan perbarui label_audit_status.json serta run_status.json
     audit_status = evaluate_label_audit(
         audit_path,
         min_agreement=float(cfg.get("label_audit_min_agreement", cfg.get("audit_min_agreement", 0.80))),

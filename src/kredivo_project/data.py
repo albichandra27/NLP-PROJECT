@@ -1,3 +1,8 @@
+# ==============================================================================
+# Modul pemuatan data ulasan (CSV/XLSX), standardisasi skema kolom,
+# deduplikasi berbasis kunci teks dengan pencatatan provenance lengkap,
+# pembuatan laporan kualitas korpus, serta penggabungan anotasi manual.
+# ==============================================================================
 from __future__ import annotations
 
 import hashlib
@@ -9,6 +14,7 @@ import pandas as pd
 
 from .preprocessing import normalize_text, document_key, is_generic_praise, corpus_profile
 
+# Kolom teks minimal wajib; kolom lainnya bersifat opsional untuk audit/eksplorasi
 REQUIRED_COLUMNS = {"content"}
 OPTIONAL_COLUMNS = {
     "score", "at", "sentiment", "issue_category", "severity_level",
@@ -20,6 +26,7 @@ OPTIONAL_COLUMNS = {
 
 
 def _read_table(path: Path) -> pd.DataFrame:
+    # Baca file Excel atau CSV dengan fallback beberapa encoding umum Windows/UTF-8
     suffix = path.suffix.casefold()
     if suffix in {".xlsx", ".xls"}:
         return pd.read_excel(path)
@@ -61,6 +68,7 @@ def load_reviews(
             f"Kolom teks wajib '{text_column}' tidak ditemukan. Kolom tersedia: {list(df.columns)}"
         )
 
+    # Standardisasi kolom wajib content dan reviewId (buat ID sintetis jika kosong/absen)
     standardized = pd.DataFrame(index=df.index)
     standardized["content"] = df[text_column].map(lambda value: "" if pd.isna(value) else str(value))
     if id_column and id_column in df.columns:
@@ -80,6 +88,7 @@ def load_reviews(
         if source and source in df.columns:
             standardized[canonical] = df[source]
 
+    # Saring baris kosong, buang duplikat reviewId, lalu bentuk kunci normalisasi teks
     valid_mask = standardized["reviewId"].astype(str).str.strip().ne("") & standardized["content"].str.strip().ne("")
     standardized = standardized.loc[valid_mask].copy()
     duplicate_ids = int(standardized["reviewId"].duplicated().sum())
@@ -88,6 +97,7 @@ def load_reviews(
     before_normalized_filter = len(standardized)
     standardized = standardized[standardized["normalized_text"].str.len().gt(0)].copy()
 
+    # Simpan statistik audit pembersihan awal pada metadata DataFrame (.attrs)
     standardized.attrs["raw_csv_rows"] = raw_row_count
     standardized.attrs["raw_file_name"] = path.name
     standardized.attrs["file_type"] = path.suffix.casefold().lstrip(".")
@@ -111,6 +121,7 @@ def make_unique_documents(reviews: pd.DataFrame) -> pd.DataFrame:
             "source_variants", "duplicate_count", "source_review_count", "is_generic_praise",
         ])
 
+    # Agregasikan ulasan yang memiliki normalized_text sama agar 1 teks unik = 1 dokumen BERTopic
     grouped = reviews.groupby("normalized_text", sort=False, dropna=False)
     docs = grouped.agg(
         content=("content", "first"),
@@ -133,6 +144,7 @@ def make_unique_documents(reviews: pd.DataFrame) -> pd.DataFrame:
     variants = variant_groups.groupby("normalized_text", sort=False)["_variant"].agg(list)
     docs["source_variants"] = variants.map(lambda value: json.dumps(value, ensure_ascii=False))
 
+    # Catat rentang tanggal kemunculan pertama & terakhir bila kolom 'at' tersedia
     if "at" in reviews:
         date_values = pd.to_datetime(reviews["at"], errors="coerce", format="mixed")
         date_frame = pd.DataFrame({"normalized_text": reviews["normalized_text"], "_date": date_values})
@@ -140,6 +152,7 @@ def make_unique_documents(reviews: pd.DataFrame) -> pd.DataFrame:
         docs["first_seen_at"] = date_groups.min().map(lambda value: value.isoformat() if pd.notna(value) else "")
         docs["last_seen_at"] = date_groups.max().map(lambda value: value.isoformat() if pd.notna(value) else "")
 
+    # Hitung modus (label terbanyak) serta deteksi konflik label pada grup teks duplikat
     optional_cols = [
         "score", "sentiment", "issue_category", "severity_level",
         "manual_issue_category", "manual_topic", "manual_sentiment",
@@ -156,12 +169,14 @@ def make_unique_documents(reviews: pd.DataFrame) -> pd.DataFrame:
         docs[f"{col}_conflict_count"] = conflicts.gt(1).astype(int)
 
     docs = docs.reset_index()
+    # Buat doc_id deterministik (SHA-1 16 hex) dari normalized_text agar konsisten lintas run
     docs["doc_id"] = docs["normalized_text"].map(lambda value: hashlib.sha1(str(value).encode("utf-8")).hexdigest()[:16])
     docs["is_generic_praise"] = docs["normalized_text"].map(lambda value: bool(is_generic_praise(str(value))))
     return docs
 
 
 def build_quality_report(reviews: pd.DataFrame, docs: pd.DataFrame) -> dict:
+    # Bangun laporan kualitas data terstruktur (jumlah duplikat, pujian generik, konflik label, dan tanggal)
     report: dict[str, Any] = {
         "raw_csv_rows": int(reviews.attrs.get("raw_csv_rows", len(reviews))),
         "dropped_invalid_rows": int(reviews.attrs.get("dropped_invalid_rows", 0)),
@@ -182,6 +197,7 @@ def build_quality_report(reviews: pd.DataFrame, docs: pd.DataFrame) -> dict:
         "text_profile": corpus_profile(reviews["content"].astype(str).tolist()),
     }
 
+    # Hitung distribusi nilai dan jumlah konflik label pada ulasan yang berteks sama
     for col in ["sentiment", "issue_category", "severity_level", "manual_issue_category", "manual_sentiment", "score", "appVersion", "reviewCreatedVersion"]:
         if col in reviews:
             report[f"{col}_distribution"] = {
@@ -190,6 +206,7 @@ def build_quality_report(reviews: pd.DataFrame, docs: pd.DataFrame) -> dict:
             label_counts = reviews.groupby("normalized_text")[col].nunique(dropna=False)
             report[f"{col}_conflicting_duplicate_groups"] = int((label_counts > 1).sum())
 
+    # Catat dominasi kelas general_satisfaction dan status issue_category sebagai weak label awal
     if "issue_category" in reviews:
         issue_counts = report.get("issue_category_distribution", {})
         issue_total = sum(int(value) for value in issue_counts.values())
@@ -258,6 +275,7 @@ def apply_manual_annotations(reviews: pd.DataFrame, annotation_path: Path | None
     manual = clean_label("manual_issue_category")
     annotator_1 = clean_label("annotator_1")
     annotator_2 = clean_label("annotator_2")
+    # Hanya baris dengan status reviewed=true yang dihitung dalam reliabilitas antar-anotator
     reviewed_mask = annotations["reviewed"].astype(str).str.strip().str.casefold().isin({"true", "1", "yes", "y", "ya"})
     pair_mask = reviewed_mask & annotator_1.ne("") & annotator_2.ne("")
     pair_count = int(pair_mask.sum())
@@ -271,12 +289,14 @@ def apply_manual_annotations(reviews: pd.DataFrame, annotation_path: Path | None
         except Exception:
             kappa = None
 
+    # Prioritas label final: adjudicated_label -> manual_issue_category -> konsensus dua anotator
     consensus = annotator_1.where(pair_mask & annotator_1.eq(annotator_2), "")
     labels = adjudicated.where(adjudicated.ne(""), manual)
     labels = labels.where(labels.ne(""), consensus)
     disagreement = pair_mask & annotator_1.ne(annotator_2)
     unadjudicated = disagreement & adjudicated.eq("")
 
+    # Tolak baris yang masih bertentangan antar-anotator jika belum diadjudikasi
     valid = reviewed_mask & labels.ne("") & ~labels.str.casefold().isin({"nan", "none", "unknown", "unreviewed"}) & ~unadjudicated
 
     accepted = annotations.loc[valid].copy()

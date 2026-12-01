@@ -1,3 +1,8 @@
+# ==============================================================================
+# Modul prapemrosesan teks ulasan Bahasa Indonesia (normalisasi slang/emoji,
+# pembersihan PII, tokenisasi aman negasi, deduplikasi berbasis kunci teks, dan
+# pemecah kalimat yang menjaga keutuhan teks sumber).
+# ==============================================================================
 from __future__ import annotations
 import html
 import re
@@ -29,6 +34,7 @@ STOPWORDS_ID = {
     "karena", "agar", "atau", "juga", "telah", "akan", "saja",
     "aja", "dalam", "oleh", "sebagai", "ada", "adalah", "jadi", "dapat", "nya", "the", "a", "an", "is", "are", "was", "were"
 }
+# Kata negasi dan kata kunci kendala wajib lolos meskipun ada penghapusan stopword
 NEGATION_AND_ISSUE_WORDS = {"tidak", "belum", "bukan", "jangan", "kurang", "gagal", "error", "macet", "bisa"}
 
 # Hanya frasa pujian umum yang berdiri sendiri yang dikeluarkan dari kandidat topik.
@@ -47,6 +53,7 @@ EMOJI_MAP = {
     "❌": "emoji_tidak_suka", "😒": "emoji_kecewa", "🙂": "emoji_senang",
 }
 
+# Daftar frasa reaksi/pujian generik yang tidak informatif jika muncul sendirian
 GENERIC_PRAISE = {
     "mantap", "mantap sekali", "mantap banget", "bagus", "bagus sekali", "sangat bagus",
     "baik", "baik sekali", "oke", "ok", "good", "great", "terbaik", "keren", "mantul",
@@ -56,6 +63,7 @@ GENERIC_PRAISE = {
     "oke banget", "mantap jiwa", "terima kasih banyak", "nice", "excellent", "puas", "sangat puas"
 }
 
+# Pola regex untuk pembersihan URL, PII (email/HP/ID panjang), emoji sisa, dan token
 _URL_RE = re.compile(r"https?://\S+|www\.\S+", re.I)
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w.-]+\.[a-zA-Z]{2,}")
 _PHONE_RE = re.compile(r"(?<!\w)(?:\+62|62|0)8(?:[ .-]?\d){7,12}(?!\w)")
@@ -67,11 +75,13 @@ _SPACE_RE = re.compile(r"\s+")
 
 
 def normalize_text(value: object) -> str:
+    # Normalkan encoding/HTML, petakan emoji ke token bermakna, hapus URL/PII, lalu petakan slang
     if value is None:
         return ""
     text = html.unescape(str(value))
     text = unicodedata.normalize("NFKC", text)
     text = text.replace("\u200b", " ").replace("\ufeff", " ")
+    # Urutkan dari emoji terpanjang (termasuk variasi multi-karakter) sebelum emoji tunggal
     for symbol, token in sorted(EMOJI_MAP.items(), key=lambda item: len(item[0]), reverse=True):
         text = text.replace(symbol, f" {token} ")
     text = _EMOJI_RE.sub(" ", text)
@@ -82,6 +92,7 @@ def normalize_text(value: object) -> str:
     text = re.sub(r"(?<!\w)@[\w.]+", " ", text)
     text = text.casefold()
     text = re.sub(r"<[^>]+>", " ", text)
+    # Rapatkan huruf berulang ekstrem (misal "bagussss" -> "bagus" via rule r"\1")
     text = re.sub(r"([a-z])\1{2,}", r"\1", text)
     text = re.sub(r"[^\w\s'’-]", " ", text, flags=re.UNICODE)
     tokens = _TOKEN_RE.findall(text)
@@ -91,6 +102,7 @@ def normalize_text(value: object) -> str:
 
 
 def tokenize_id(value: str, remove_stopwords: bool = True) -> list[str]:
+    # Tokenisasi teks Bahasa Indonesia sambil mempertahankan kata negasi & kata masalah
     tokens = [t for t in _TOKEN_RE.findall(normalize_text(value)) if not t.startswith("emoji_")]
     if remove_stopwords:
         tokens = [t for t in tokens if t not in STOPWORDS_ID or t in NEGATION_AND_ISSUE_WORDS]
@@ -98,6 +110,7 @@ def tokenize_id(value: str, remove_stopwords: bool = True) -> list[str]:
 
 
 def is_generic_praise(normalized: str) -> bool:
+    # Deteksi ulasan pendek yang hanya berisi angka, stopword, tawa, atau pujian generik
     words = [token for token in normalized.split() if not token.startswith("emoji_")]
     if not words or all(t.isdigit() or t in STOPWORDS_ID or re.fullmatch(r"(?:ha|he|hi|wk|wkwk)+", t) for t in words):
         return True
@@ -107,11 +120,13 @@ def is_generic_praise(normalized: str) -> bool:
 
 def topic_text(value: str) -> str:
     """Exclude reaction tokens from topic features; keep negation and domain words."""
+    # Token emoji dikecualikan agar representasi topik c-TF-IDF fokus pada kata isu/domain
     return " ".join(t for t in normalize_text(value).split() if not t.startswith("emoji_"))
 
 
 def document_key(value: object) -> str:
     """Canonical textual key: emoji variants of the same text stay in one split."""
+    # Kunci kanonik berbasis teks tanpa emoji sehingga ulasan kembar beda emoji masuk grup sama
     norm = normalize_text(value)
     words = " ".join(t for t in norm.split() if not t.startswith("emoji_"))
     return words or norm
@@ -131,6 +146,7 @@ def split_sentences(text: str) -> list[str]:
     protected: dict[str, str] = {}
 
     def protect(value: str) -> str:
+        # Ganti sementara pola bertitik (URL/tanggal/singkatan) agar tidak terpotong jadi kalimat baru
         token = f"ZXQPROTECTED{len(protected)}QXZ"
         protected[token] = value
         return token
@@ -160,6 +176,7 @@ def split_sentences(text: str) -> list[str]:
         part = part.strip()
         if not part:
             continue
+        # Kembalikan placeholder token ke teks asli persis seperti ulasan sumber
         for token, original in protected.items():
             part = part.replace(token, original)
         # Remove separators left by a punctuation boundary, but keep original text.
@@ -169,6 +186,7 @@ def split_sentences(text: str) -> list[str]:
 
 
 def corpus_profile(texts: list[str]) -> dict:
+    # Profil panjang token & proporsi ulasan satu kalimat untuk statistik laporan kualitas data
     lengths = [len(tokenize_id(t, remove_stopwords=False)) for t in texts]
     counts = Counter(lengths)
     return {

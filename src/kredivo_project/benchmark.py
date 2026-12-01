@@ -3,6 +3,11 @@
 The proxy score is deliberately named a quality proxy, not accuracy. Human
 reference evaluation is performed separately in evaluation.py.
 """
+# ==============================================================================
+# Benchmark pembanding model summarizer berbasis metrik intrinsik tanpa referensi:
+# Seleksi pemenang wajib lulus exact_evidence_rate == 100% dan skor komposit
+# tertinggi pada validation split; split test hanya untuk pelaporan objektif.
+# ==============================================================================
 from __future__ import annotations
 
 import json
@@ -13,6 +18,7 @@ import pandas as pd
 
 from .summarization import MODEL_NAMES, summarize_topic, build_summary_texts
 
+# Bobot metrik proksi kualitas intrinsik (bukan pengganti ROUGE/evaluasi manusia)
 QUALITY_WEIGHTS = {
     "candidate_coverage": 0.28,
     "keyword_coverage": 0.19,

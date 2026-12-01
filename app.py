@@ -1,3 +1,8 @@
+# ==============================================================================
+# Aplikasi Web Streamlit Kredivo Topic Summarizer (6 Halaman Utama):
+# Overview, Dataset Manager, Topic Explorer, Analyze New Reviews,
+# Review Explorer & Data Audit, serta Pipeline Audit & Gap Analysis.
+# ==============================================================================
 from __future__ import annotations
 
 import hashlib
@@ -40,6 +45,7 @@ from kredivo_project.pipeline_audit import append_pipeline_gap_note
 from kredivo_project.exporting import build_xlsx_bytes
 from kredivo_project.audit import merge_and_evaluate_uploaded_audit
 
+# Konfigurasi dasar halaman Streamlit beserta gaya CSS kartu & tombol
 st.set_page_config(
     page_title="Kredivo Topic Summarizer",
     page_icon="🧭",
@@ -49,6 +55,7 @@ st.set_page_config(
 
 
 def _supports_str_width(fn) -> bool:
+    # Deteksi dukungan parameter width='stretch' lintas versi Streamlit lama vs baru
     param = inspect.signature(fn).parameters.get("width")
     return param is not None and isinstance(param.default, str)
 
@@ -85,6 +92,9 @@ st.markdown(
 )
 
 
+# ------------------------------------------------------------------------------
+# Utilitas Cache Pemuatan Artefak (CSV/JSON/BERTopic) & Pembantu Tampilan Umum
+# ------------------------------------------------------------------------------
 def _file_mtime(path: Path) -> float:
     return path.stat().st_mtime if path.exists() else 0.0
 
@@ -138,6 +148,7 @@ def _render_source_evidence_list(
     severity_filter: str = "Semua severity",
     key_prefix: str = "ev",
 ) -> None:
+    # Tampilkan setiap kalimat ringkasan terpilih lengkap dengan tautan reviewId sumber aslinya
     for row in sentences_df.itertuples(index=False):
         shown_sentence = getattr(row, "display_sentence", "") or clean_display_sentence(str(row.sentence)) or str(row.sentence)
         st.markdown(f"**{int(row.rank)}.** {shown_sentence}")
@@ -341,6 +352,9 @@ def _render_winner_highlight(status: dict, cfg: dict) -> str:
     return winner
 
 
+# ------------------------------------------------------------------------------
+# Halaman 1: Overview & Highlight Model Terbaik Aktif
+# ------------------------------------------------------------------------------
 def render_overview(
     status: dict,
     quality: dict,
@@ -448,6 +462,9 @@ def render_overview(
 
 
 
+# ------------------------------------------------------------------------------
+# Halaman 3: Topic Explorer Interaktif (Kata Kunci c-TF-IDF, Ringkasan, & Bukti)
+# ------------------------------------------------------------------------------
 def render_topic_explorer(
     topics: pd.DataFrame,
     keywords: pd.DataFrame,
@@ -658,6 +675,9 @@ def _clear_manual_reviews() -> None:
     st.session_state["manual_review_items"] = []
 
 
+# ------------------------------------------------------------------------------
+# Halaman 4: Analyze New Reviews (Inferensi Real-Time Manual / Upload CSV-XLSX)
+# ------------------------------------------------------------------------------
 def render_analyze_new_reviews(topics: pd.DataFrame, keywords: pd.DataFrame, cfg: dict) -> None:
     st.header("Analyze New Reviews")
     st.caption(
@@ -1043,6 +1063,9 @@ def render_analyze_new_reviews(topics: pd.DataFrame, keywords: pd.DataFrame, cfg
         st.dataframe(reviews_assigned[display_cols].head(500), **_W_DATAFRAME, hide_index=True)
 
 
+# ------------------------------------------------------------------------------
+# Utilitas Ekspor Excel Multi-Sheet & Halaman 2: Dataset Manager
+# ------------------------------------------------------------------------------
 def _json_export_frame(name: str) -> pd.DataFrame:
     payload = read_json(name)
     if not payload:
@@ -1218,6 +1241,9 @@ def render_dataset_manager() -> None:
         )
 
 
+# ------------------------------------------------------------------------------
+# Halaman 6: Pipeline Audit & Gap Analysis (Audit Otomatis & Catatan Manual)
+# ------------------------------------------------------------------------------
 def render_pipeline_gap_analysis() -> None:
     st.header("Pipeline Audit & Gap Analysis")
     st.caption("Halaman ini mengidentifikasi tahapan pipeline yang belum sesuai, belum tervalidasi, atau berisiko menghasilkan topic dan summary yang tidak cocok.")
@@ -1261,6 +1287,9 @@ def render_pipeline_gap_analysis() -> None:
         st.download_button("Unduh Catatan Gap Manual", notes.to_csv(index=False).encode("utf-8-sig"), file_name="pipeline_gap_notes.csv")
 
 
+# ------------------------------------------------------------------------------
+# Halaman 5: Review Explorer & Data Audit (Pencarian Ulasan & Audit Label Manual)
+# ------------------------------------------------------------------------------
 def _reset_review_explorer_filters() -> None:
     for key in [
         "re_search",
@@ -1533,6 +1562,9 @@ PAGES = [
 ]
 
 with st.sidebar:
+    # --------------------------------------------------------------------------
+    # Navigasi Halaman & Kontrol Eksekusi Pipeline di Sidebar
+    # --------------------------------------------------------------------------
     st.header("Workspace")
     page = st.radio("Pilih Halaman", PAGES, key="nav_page")
     st.divider()

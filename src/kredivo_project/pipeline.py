@@ -1,3 +1,10 @@
+# ==============================================================================
+# Orkestrator pipeline produksi utama (end-to-end):
+# 1) Muat data & anotasi -> 2) Deduplikasi & audit kualitas data ->
+# 3) Resolusi 1 model embedding & 1 model summarizer terpilih (benchmark hanya
+#    berjalan bila run_benchmarks=True) -> 4) BERTopic split evaluasi & refit
+#    korpus penuh -> 5) Ringkasan ekstraktif final + laporan audit gap.
+# ==============================================================================
 from __future__ import annotations
 
 import json
@@ -20,11 +27,13 @@ LOGGER = logging.getLogger(__name__)
 
 
 def _hash_text(value: str) -> str:
+    # Hash SHA-1 deterministik 16 karakter untuk menghubungkan ulasan ke doc_id unik
     import hashlib
     return hashlib.sha1(str(value).encode("utf-8")).hexdigest()[:16]
 
 
 def _quality_markdown(q: dict) -> str:
+    # Susun ringkasan laporan kualitas korpus dalam format Markdown yang mudah dibaca
     profile = q.get("text_profile", {})
     lines = [
         "# Data Quality Report",
@@ -245,6 +254,7 @@ def run_pipeline(
     production_topics.to_csv(out / "topics.csv", index=False, encoding="utf-8-sig")
     production_keywords.to_csv(out / "topic_keywords_ctfidf.csv", index=False, encoding="utf-8-sig")
 
+    # Jalankan 1 model summarizer final terpilih (TextRank + MMR) untuk setiap topik BERTopic produksi
     production_embedding_model = unwrap_sentence_transformer(getattr(production_model, "embedding_model", None))
     summary_source_parts = []
     summary_metrics = []
@@ -280,6 +290,7 @@ def run_pipeline(
     summaries.to_csv(out / "summaries.csv", index=False, encoding="utf-8-sig")
     pd.DataFrame(summary_metrics).to_csv(out / "production_summary_metrics.csv", index=False, encoding="utf-8-sig")
 
+    # Tautkan kembali setiap reviewId asli ke topik produksi agar pelacakan balik (drill-down) tetap utuh
     reviews_out = reviews.copy()
     reviews_out["doc_id"] = reviews_out["normalized_text"].map(_hash_text)
     doc_map = production_assignments[["doc_id", "topic_id", "topic_split", "keywords"]].drop_duplicates("doc_id").rename(columns={"keywords": "topic_keywords"})
@@ -292,6 +303,7 @@ def run_pipeline(
     ] if c in reviews_out]
     reviews_out[keep].to_csv(out / "reviews_assigned.csv", index=False, encoding="utf-8-sig")
 
+    # Jalankan audit gap pipeline otomatis dan simpan metadata status run ke run_status.json
     gap_report = build_pipeline_gap_report(quality, out, cfg)
     run_status = {
         "status": "completed",

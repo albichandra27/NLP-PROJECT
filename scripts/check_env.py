@@ -3,6 +3,10 @@
 Uses only the Python standard library so it can run before installing
 dependencies or creating `.venv`. Does not execute heavy NLP models.
 """
+# ==============================================================================
+# Pemeriksaan kesiapan perangkat keras & dependensi Python sebelum setup/running.
+# Sengaja hanya memakai pustaka standar Python agar bisa dijalankan lebih awal.
+# ==============================================================================
 from __future__ import annotations
 
 import ctypes
@@ -16,6 +20,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+# Ambang batas minimum spesifikasi lingkungan agar pipeline BERTopic berjalan lancar
 ROOT = Path(__file__).resolve().parents[1]
 MIN_PYTHON = (3, 10)
 MIN_RAM_GB = 7.5
@@ -27,6 +32,7 @@ def _get_ram_gb() -> tuple[float | None, float | None]:
     """Return (total_gb, available_gb) using OS APIs without external packages."""
     system = platform.system()
     try:
+        # Gunakan Windows API GlobalMemoryStatusEx agar tidak perlu menginstal psutil
         if system == "Windows":
             class MEMORYSTATUSEX(ctypes.Structure):
                 _fields_ = [
@@ -47,6 +53,7 @@ def _get_ram_gb() -> tuple[float | None, float | None]:
                 gb = 1024 ** 3
                 return stat.ullTotalPhys / gb, stat.ullAvailPhys / gb
         elif system == "Linux":
+            # Baca kapasitas RAM langsung dari /proc/meminfo pada sistem Linux
             meminfo = Path("/proc/meminfo").read_text(encoding="utf-8", errors="ignore")
             total_kb = re.search(r"MemTotal:\s+(\d+)\s+kB", meminfo)
             avail_kb = re.search(r"MemAvailable:\s+(\d+)\s+kB", meminfo)
@@ -56,6 +63,7 @@ def _get_ram_gb() -> tuple[float | None, float | None]:
                 avail = int(avail_kb.group(1)) / kb_to_gb if avail_kb else None
                 return total, avail
         elif system == "Darwin":
+            # Ambil total RAM macOS lewat perintah sysctl
             out = subprocess.check_output(["sysctl", "-n", "hw.memsize"], text=True, timeout=2).strip()
             total = int(out) / (1024 ** 3)
             return total, None
@@ -65,6 +73,7 @@ def _get_ram_gb() -> tuple[float | None, float | None]:
 
 
 def _get_gpu_summary() -> str:
+    # Deteksi ketersediaan GPU NVIDIA lewat utilitas nvidia-smi jika terpasang
     nvidia_smi = shutil.which("nvidia-smi")
     if nvidia_smi:
         try:
@@ -90,6 +99,7 @@ def _parse_requirements(req_path: Path) -> list[tuple[str, str, str | None]]:
     if not req_path.exists():
         return items
     for raw in req_path.read_text(encoding="utf-8").splitlines():
+        # Abaikan komentar dan pisahkan environment marker (misal batas versi Python)
         line = raw.split("#", 1)[0].strip()
         if not line:
             continue
@@ -103,6 +113,7 @@ def _parse_requirements(req_path: Path) -> list[tuple[str, str, str | None]]:
 
 
 def _marker_applies(marker: str | None) -> bool:
+    # Evaluasi environment marker sederhana seperti 'python_version < "3.14"'
     if not marker:
         return True
     match = re.fullmatch(r'python_version\s*<\s*["\'](\d+)\.(\d+)["\']', marker)
@@ -113,6 +124,7 @@ def _marker_applies(marker: str | None) -> bool:
 
 
 def main() -> int:
+    # Tampilkan informasi OS, versi Python, dan status virtual environment (.venv)
     print("=== CEK SPESIFIKASI & ENVIRONMENT PROYEK ===")
     print(f"Folder proyek  : {ROOT}")
     print(f"Sistem operasi : {platform.system()} {platform.release()} ({platform.machine()})")
@@ -126,6 +138,7 @@ def main() -> int:
     venv_py = ROOT / ".venv" / ("Scripts/python.exe" if platform.system() == "Windows" else "bin/python")
     print(f"Folder .venv   : {'Tersedia (' + str(venv_py) + ')' if venv_py.exists() else 'Belum dibuat (jalankan run_windows.bat atau ./run_unix.sh)'}")
 
+    # Cek kapasitas CPU, RAM, sisa ruang disk, serta ketersediaan GPU
     cpus = os.cpu_count() or 1
     total_ram, avail_ram = _get_ram_gb()
     ram_ok = total_ram is None or total_ram >= MIN_RAM_GB
@@ -141,6 +154,7 @@ def main() -> int:
     print(f"Disk kosong    : {disk_free_gb:.1f} GB -> {'OK' if disk_ok else 'PERHATIAN (< 5 GB)'}")
     print(f"Akselerasi GPU : {_get_gpu_summary()}")
 
+    # Verifikasi keberadaan file utama proyek dan dataset aktif di config.json
     print("\n=== CEK FILE PROYEK ===")
     cfg_path = ROOT / "config.json"
     req_path = ROOT / "requirements.txt"
@@ -157,6 +171,7 @@ def main() -> int:
         status = f"OK ({path.name})" if path.exists() else f"TIDAK ADA ({path})"
         print(f"{label:15s}: {status}")
 
+    # Periksa setiap paket di requirements.txt menggunakan importlib.metadata
     print("\n=== CEK DEPENDENSI PYTHON ===")
     reqs = _parse_requirements(req_path)
     missing: list[str] = []
@@ -177,6 +192,7 @@ def main() -> int:
     for note in skipped:
         print(f"  [INFO] {note}")
 
+    # Ringkas status kesiapan akhir untuk memudahkan pengguna atau rekan tim
     print("\n=== RINGKASAN ===")
     if not py_ok:
         print("STATUS: PERLU UPGRADE PYTHON -> Instal Python 3.10+ (disarankan 3.11 - 3.14).")

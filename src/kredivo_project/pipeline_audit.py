@@ -1,3 +1,8 @@
+# ==============================================================================
+# Modul audit kesiapan & celah (gap analysis) seluruh tahapan pipeline NLP:
+# memeriksa kualitas data, konflik label, reliabilitas anotator, segmentasi
+# kalimat, benchmark embedding/summarizer, source traceability, & ROUGE/human eval.
+# ==============================================================================
 from __future__ import annotations
 
 import json
@@ -11,12 +16,14 @@ from .preprocessing import split_sentences
 
 
 def _read_csv(path: Path) -> pd.DataFrame:
+    # Baca CSV dengan aman (mengembalikan DataFrame kosong bila file belum ada/kosong)
     if not path.exists() or not path.stat().st_size:
         return pd.DataFrame()
     return pd.read_csv(path, keep_default_na=False, low_memory=False)
 
 
 def _exact_source_evidence_rate(sources: pd.DataFrame, reviews: pd.DataFrame) -> float | None:
+    # Verifikasi 100%: pastikan tiap kalimat ringkasan benar-benar muncul persis di setiap reviewId sumbernya
     if sources.empty or reviews.empty or "reviewId" not in reviews or "content" not in reviews:
         return None
     lookup = reviews.set_index(reviews["reviewId"].astype(str))["content"].astype(str).to_dict()
@@ -34,6 +41,7 @@ def _exact_source_evidence_rate(sources: pd.DataFrame, reviews: pd.DataFrame) ->
 
 def build_pipeline_gap_report(quality: dict, output_dir: Path, cfg: dict | None = None) -> pd.DataFrame:
     """Audit data and generated artifacts for gaps in the NLP/summarization pipeline."""
+    # Jalankan 13+ pemeriksaan terstruktur dari hulu (data) sampai hilir (ROUGE & human eval)
     cfg = cfg or {}
     checks: list[dict] = []
 
@@ -357,6 +365,7 @@ def build_pipeline_gap_report(quality: dict, output_dir: Path, cfg: dict | None 
         "Isi reference_summaries_template.csv secara independen dari keluaran model pada sampel test yang sama.",
     )
 
+    # Simpan hasil audit gap ke CSV & JSON agar dapat ditampilkan di halaman Pipeline Audit UI
     result = pd.DataFrame(checks)
     output_dir.mkdir(parents=True, exist_ok=True)
     result.to_csv(output_dir / "pipeline_gap_report.csv", index=False, encoding="utf-8-sig")
@@ -365,6 +374,7 @@ def build_pipeline_gap_report(quality: dict, output_dir: Path, cfg: dict | None 
 
 
 def append_pipeline_gap_note(output_dir: Path, stage: str, finding: str, impact: str, recommendation: str) -> Path:
+    # Catat temuan/tindakan tindak lanjut tim ke log pipeline_gap_notes.csv secara append-only
     output_dir.mkdir(parents=True, exist_ok=True)
     path = output_dir / "pipeline_gap_notes.csv"
     row = pd.DataFrame([{

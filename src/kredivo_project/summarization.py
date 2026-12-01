@@ -1,3 +1,8 @@
+# ==============================================================================
+# Modul Multi-Document Extractive Summarization (TF-IDF, TextRank, TextRank+MMR,
+# Semantic TextRank+MMR) dengan pemfilteran Sentence-Topic Alignment, pembatasan
+# panjang ringkasan, penghindaran near-duplicate, dan pelacakan reviewId asli.
+# ==============================================================================
 from __future__ import annotations
 
 import hashlib
@@ -18,6 +23,7 @@ from .preprocessing import (
     _EMAIL_RE, _EMOJI_RE, _PHONE_RE, _LONG_ID_RE, _URL_RE,
 )
 
+# Keempat metode ekstraktif yang tersedia untuk komparasi maupun produksi
 MODEL_NAMES = [
     "TF-IDF Sentence Ranking",
     "TextRank",
@@ -138,6 +144,7 @@ def build_sentence_pool(topic_docs: pd.DataFrame) -> pd.DataFrame:
 
 
 def _vectorize(sentences: list[str]):
+    # Bangun matriks TF-IDF unigram+bigram sublinear untuk kemiripan leksikal antar-kalimat
     common = {
         "tokenizer": tokenize_id,
         "token_pattern": None,
@@ -173,6 +180,7 @@ def _rank_textrank(matrix, n_neighbors: int = 15) -> np.ndarray:
     similarities = distances.copy()
     similarities.data = np.clip(1.0 - similarities.data, 0.0, 1.0)
     similarities.eliminate_zeros()
+    # Simetrikan graf k-NN agar perhitungan PageRank berlaku pada graf tidak berarah
     similarities = similarities.maximum(similarities.T).tocsr()
     graph = nx.from_scipy_sparse_array(similarities, edge_attribute="weight")
     if graph.number_of_edges() == 0:
@@ -182,6 +190,7 @@ def _rank_textrank(matrix, n_neighbors: int = 15) -> np.ndarray:
 
 
 def _minmax(values: np.ndarray) -> np.ndarray:
+    # Normalkan skor relevansi ke rentang [0, 1] sebelum dipadukan dengan penalti MMR
     values = np.asarray(values, dtype=float)
     if not len(values) or values.max() <= values.min():
         return np.zeros_like(values)
@@ -199,6 +208,7 @@ def _informativeness_tiers(pool: pd.DataFrame) -> np.ndarray:
 
 
 def _is_near_duplicate(candidate: int, selected: list[int], token_sets: list[frozenset[str]], similarities: np.ndarray | None) -> bool:
+    # Cegah dua kalimat yang hampir kembar (irisan token >= 0.8 atau cosinus >= 0.9) terpilih bersama
     tokens = token_sets[candidate]
     for position, chosen in enumerate(selected):
         other = token_sets[chosen]

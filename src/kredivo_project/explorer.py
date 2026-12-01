@@ -1,3 +1,7 @@
+# ==============================================================================
+# Utilitas pendukung UI untuk eksplorasi topik, pemeriksaan status artefak
+# evaluasi resmi (fail-closed tanpa skor palsu), serta penyaringan review.
+# ==============================================================================
 from __future__ import annotations
 
 import json
@@ -36,6 +40,7 @@ def compare_summarizers_on_docs(
             "unique_document_count": 0,
         }
 
+    # Bangun pool kalimat sumber dan pastikan batas minimal dokumen/kalimat terpenuhi
     pool = build_sentence_pool(topic_docs)
     unique_doc_count = int(len(topic_docs))
     candidate_count = int(len(pool))
@@ -56,6 +61,7 @@ def compare_summarizers_on_docs(
             "unique_document_count": unique_doc_count,
         }
 
+    # Jalankan metode peringkasan yang diminta pada kumpulan dokumen topik yang sama
     target_n = min(max(1, int(n_sentences)), candidate_count)
     sources, metrics = summarize_topic(
         topic_docs,
@@ -72,6 +78,7 @@ def compare_summarizers_on_docs(
     )
     summaries = build_summary_texts(sources)
 
+    # Susun tabel perbandingan metrik intrinsik untuk setiap model yang berhasil dijalankan
     table_rows = []
     available_model_names = [name for name in MODEL_NAMES if name in metrics]
     for model_name in available_model_names:
@@ -135,6 +142,7 @@ def get_evaluation_status_summary(output_dir: Path) -> dict:
     error_path = output_dir / "error_analysis_cases.csv"
     human_path = output_dir / "human_evaluation_template.csv"
 
+    # Cek jumlah reference summary manusia yang benar-benar terisi (tidak kosong)
     filled_ref_count = 0
     total_ref_rows = 0
     if refs_path.exists() and refs_path.stat().st_size > 0:
@@ -157,6 +165,7 @@ def get_evaluation_status_summary(output_dir: Path) -> dict:
     if error_path.exists() and error_path.stat().st_size > 0:
         errors_df = pd.read_csv(error_path, keep_default_na=False)
 
+    # Hitung berapa baris human evaluation (skor 1-5) yang telah dinilai manusia
     human_rated_count = 0
     if human_path.exists() and human_path.stat().st_size > 0:
         hdf = pd.read_csv(human_path, keep_default_na=False)
@@ -164,6 +173,7 @@ def get_evaluation_status_summary(output_dir: Path) -> dict:
         if score_cols:
             human_rated_count = int(hdf[score_cols].apply(lambda s: s.astype(str).str.strip().ne("")).any(axis=1).sum())
 
+    # ROUGE & tabel turunannya hanya dianggap valid jika ada tabel perbandingan dan minimal 1 reference terisi
     rouge_available = (not comparison_df.empty) and (filled_ref_count > 0)
     return {
         "rouge_available": rouge_available,
@@ -197,6 +207,7 @@ def get_available_filter_options(
             "has_keywords": False,
         }
 
+    # Bangun pilihan label topik beserta kategori khusus -1 (outlier) & -2 (pujian generik)
     topic_label_map: dict[int, str] = {}
     if topics_df is not None and not topics_df.empty and "topic_id" in topics_df:
         for row in topics_df.itertuples(index=False):
@@ -223,6 +234,7 @@ def get_available_filter_options(
         numeric_scores = pd.to_numeric(reviews_df["score"], errors="coerce").dropna().unique().tolist()
         scores = sorted(int(s) if float(s).is_integer() else float(s) for s in numeric_scores)
 
+    # Filter severity_level dikunci bila audit label belum lulus (fail-closed)
     severity_passed = bool((audit_status or {}).get("passed", False))
     has_severity = "severity_level" in reviews_df.columns
 
@@ -256,6 +268,7 @@ def filter_reviews(
     if reviews_df is None or reviews_df.empty:
         return pd.DataFrame()
 
+    # Gabungkan masker filter bertahap secara non-destruktif tanpa mengubah DataFrame asli
     mask = pd.Series(True, index=reviews_df.index)
 
     if topic_ids:
@@ -297,6 +310,7 @@ def filter_reviews(
 
 def parse_keyword_scores(keyword_scores_raw: str) -> pd.DataFrame:
     """Parse stored c-TF-IDF keyword_scores JSON into a DataFrame for visualization."""
+    # Ubah JSON pasangan [kata_kunci, skor] dari kolom keyword_scores menjadi DataFrame grafik
     if not keyword_scores_raw:
         return pd.DataFrame(columns=["keyword", "ctfidf_score"])
     try:

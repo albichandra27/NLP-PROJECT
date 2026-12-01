@@ -3,6 +3,11 @@
 The model is selected on validation only. Test metrics are reported separately.
 Conventional accuracy is computed only when manually reviewed labels exist.
 """
+# ==============================================================================
+# Benchmark komparatif kandidat Sentence Transformer embedding pada BERTopic:
+# Seleksi model terbaik hanya memakai split validation; split test dipakai untuk
+# pelaporan objektif (tanpa memengaruhi pemilihan model).
+# ==============================================================================
 from __future__ import annotations
 
 import json
@@ -23,6 +28,7 @@ from .preprocessing import topic_text, tokenize_id
 
 
 def dataset_fingerprint(docs: pd.DataFrame, cfg: dict | None = None) -> str:
+    # Sidik jari SHA-256 dataset & parameter eksperimen untuk memastikan benchmark tidak stale
     fields = ["doc_id", "manual_issue_category_mode", "manual_sentiment_mode", "issue_category_mode", "first_seen_at"]
     available = [field for field in fields if field in docs]
     if available:
@@ -43,6 +49,7 @@ def dataset_fingerprint(docs: pd.DataFrame, cfg: dict | None = None) -> str:
 
 
 def _split_indices(docs: pd.DataFrame, cfg: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray, str]:
+    # Pembagian kronologis train/validation/test jika kolom tanggal >=80% terisi
     n = len(docs)
     rng = np.random.default_rng(int(cfg.get("random_state", 42)))
     if "first_seen_at" in docs:
@@ -152,6 +159,7 @@ def _fallback_coherence_metrics(topic_words: list[list[str]], tokenized: list[li
 
 
 def _coherence_metrics(model, validation_texts: list[str]) -> tuple[float, float, float]:
+    # Hitung C_V, C_NPMI (pakai gensim jika tersedia, atau fallback internal untuk Python 3.14+), & Topic Diversity
     topic_words = []
     for topic_id in sorted(set(model.get_topics()) - {-1}):
         terms = model.get_topic(int(topic_id)) or []
@@ -195,6 +203,7 @@ def _label_metrics(
     eval_labels: pd.Series,
     predicted_topics: np.ndarray,
 ) -> dict:
+    # Uji separabilitas embedding (LinearSVC) dan kemurnian klaster (ARI/NMI/V-Measure) terhadap label
     result = {
         "accuracy": np.nan, "precision_macro": np.nan, "recall_macro": np.nan,
         "macro_f1": np.nan, "weighted_f1": np.nan, "ari": np.nan,
@@ -229,12 +238,14 @@ def _label_metrics(
 
 
 def _weak_issue_labels(series: pd.Series) -> pd.Series:
+    # Kecualikan kategori kosong & general_satisfaction saat memakai label awal CSV sebagai metrik eksploratori
     labels = series.fillna("").astype(str).str.strip()
     excluded = {"", "unknown", "nan", "none", "general_satisfaction", "unclassified"}
     return labels.where(~labels.str.casefold().isin(excluded), pd.NA)
 
 
 def _score(row: dict, has_gold_labels: bool) -> float:
+    # Hitung skor gabungan komposit (bobot berlabel manusia vs proksi kualitas topik tak terawasi)
     def norm(value, low=0.0, high=1.0):
         if value is None or not np.isfinite(value):
             return np.nan
@@ -272,6 +283,7 @@ def _score(row: dict, has_gold_labels: bool) -> float:
 
 
 def _safe_silhouette(embeddings: np.ndarray, labels: np.ndarray) -> float:
+    # Hitung Cosine Silhouette pada dokumen non-outlier (maks 1500 sampel agar cepat)
     mask = labels >= 0
     if int(mask.sum()) < 20 or len(set(labels[mask].tolist())) < 2:
         return float("nan")
@@ -322,6 +334,7 @@ def run_embedding_benchmark(docs: pd.DataFrame, cfg: dict, output_dir: Path) -> 
         topic_model = None
         embedding_model = None
         try:
+            # Latih BERTopic dengan kandidat encoder ini pada train, lalu transform ke validation & test
             model_cfg = dict(cfg)
             model_cfg["embedding_model"] = model_name
             topic_model = _build_model(model_cfg)
@@ -341,6 +354,7 @@ def run_embedding_benchmark(docs: pd.DataFrame, cfg: dict, output_dir: Path) -> 
             test_topics, _ = topic_model.transform(test_texts, embeddings=test_embeddings)
             test_topics = np.asarray(test_topics, dtype=int)
 
+            # Hitung metrik kualitas topik & uji label pada split validation
             c_v, c_npmi, diversity = _coherence_metrics(topic_model, val_texts)
             outlier_rate = float(np.mean(val_topics == -1))
             val_silhouette = _safe_silhouette(val_embeddings, val_topics)
@@ -379,6 +393,7 @@ def run_embedding_benchmark(docs: pd.DataFrame, cfg: dict, output_dir: Path) -> 
             base["selection_basis"] = "human_label_plus_topic_metrics" if has_gold else "unsupervised_topic_quality_proxy"
             validation_rows.append(base)
 
+            # Catat metrik pada holdout test secara terpisah (hanya sebagai laporan akhir)
             test_c_v, test_c_npmi, test_diversity = _coherence_metrics(topic_model, test_texts)
             test_label_metrics = _label_metrics(train_embeddings, train_labels, test_embeddings, test_labels, test_topics)
             weak_test_labels = _weak_issue_labels(test.get("issue_category_mode", pd.Series([None] * len(test))))
@@ -409,6 +424,7 @@ def run_embedding_benchmark(docs: pd.DataFrame, cfg: dict, output_dir: Path) -> 
             })
             test_rows.append({"embedding_model": model_name, "status": "failed", "error": message, "split_strategy": split_strategy})
         finally:
+            # Bersihkan model & cache CUDA setelah tiap kandidat selesai agar RAM tidak menumpuk
             del topic_model, embedding_model
             gc.collect()
             try:
@@ -426,6 +442,7 @@ def run_embedding_benchmark(docs: pd.DataFrame, cfg: dict, output_dir: Path) -> 
     test_df.to_csv(output_dir / "embedding_model_comparison_test.csv", index=False, encoding="utf-8-sig")
     pd.DataFrame(failures, columns=["embedding_model", "error"]).to_csv(output_dir / "embedding_model_failures.csv", index=False, encoding="utf-8-sig")
 
+    # Tetapkan model embedding pemenang berdasarkan quality_score tertinggi pada validation split
     successful = validation_df[validation_df.get("status", pd.Series(dtype=str)).eq("completed")] if not validation_df.empty else pd.DataFrame()
     selected = None
     if not successful.empty and successful["quality_score"].notna().any():

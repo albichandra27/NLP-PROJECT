@@ -1,3 +1,8 @@
+# ==============================================================================
+# Modul Topic Modeling berbasis BERTopic (SentenceTransformer + UMAP + HDBSCAN
+# + c-TF-IDF) dengan pembagian split kronologis anti-leakage untuk evaluasi
+# dan refit penuh korpus untuk model produksi.
+# ==============================================================================
 from __future__ import annotations
 import json
 from pathlib import Path
@@ -8,6 +13,7 @@ from .topic_labeling import enrich_topic_labels
 
 
 def _build_model(cfg: dict):
+    # Bangun arsitektur BERTopic (Embedding -> UMAP reduksi dimensi -> HDBSCAN klastering -> c-TF-IDF)
     try:
         from bertopic import BERTopic
         from bertopic.vectorizers import ClassTfidfTransformer
@@ -24,6 +30,7 @@ def _build_model(cfg: dict):
 
     # Bahasa Indonesia ditangani dengan multilingual sentence embeddings.
     embedding_model = SentenceTransformer(cfg["embedding_model"], device=cfg.get("device", "cpu"))
+    # Gunakan unigram+bigram dengan mempertahankan negasi dan kata kendala dalam stop_words
     vectorizer = CountVectorizer(
         ngram_range=(1, 2),
         min_df=2,
@@ -76,6 +83,7 @@ def unwrap_sentence_transformer(embedding_model):
 
 
 def _encode_for_model(embedding_model, docs: list[str], model_name: str, batch_size: int) -> np.ndarray:
+    # Model keluarga multilingual-E5 memerlukan awalan "query: " sesuai konvensi pelatihannya
     embedding_model = unwrap_sentence_transformer(embedding_model)
     prepared = [f"query: {doc}" for doc in docs] if model_name.casefold().startswith("intfloat/multilingual-e5") else docs
     return embedding_model.encode(
@@ -85,6 +93,7 @@ def _encode_for_model(embedding_model, docs: list[str], model_name: str, batch_s
 
 
 def _transform_in_batches(model, docs: list[str], batch_size: int, cfg: dict) -> list[int]:
+    # Proyeksikan dokumen non-fit (train sisa, validation, test) per batch agar hemat memori
     predictions: list[int] = []
     embedding_model = unwrap_sentence_transformer(getattr(model, "embedding_model", None))
     model_name = str(cfg.get("embedding_model", ""))
@@ -102,6 +111,7 @@ def fit_and_assign_topics(docs: pd.DataFrame, cfg: dict, output_dir: Path) -> tu
     Dokumen pujian generik diberi topic_id=-2 dan tidak memengaruhi representasi topik.
     Dokumen outlier BERTopic tetap menggunakan topic_id=-1.
     """
+    # Pisahkan dokumen informatif untuk klastering topik vs pujian generik (topic_id=-2)
     informative = docs.loc[~docs["is_generic_praise"].astype(bool)].copy().reset_index(drop=True)
     generic = docs.loc[docs["is_generic_praise"].astype(bool)].copy()
     if len(informative) < max(100, int(cfg["min_topic_size"]) * 3):
@@ -110,6 +120,7 @@ def fit_and_assign_topics(docs: pd.DataFrame, cfg: dict, output_dir: Path) -> tu
             f"min_topic_size={cfg['min_topic_size']}. Periksa filter pujian atau turunkan min_topic_size."
         )
 
+    # Bagi train/validation/test per grup teks unik secara kronologis (jika tanggal >=80% valid) atau acak
     rng = np.random.default_rng(int(cfg["random_state"]))
     test_fraction = float(cfg.get("test_size", 0.15))
     validation_fraction = float(cfg.get("validation_size", 0.15))
@@ -144,6 +155,7 @@ def fit_and_assign_topics(docs: pd.DataFrame, cfg: dict, output_dir: Path) -> tu
     validation = informative[informative["split"] == "validation"].copy()
     test = informative[informative["split"] == "test"].copy()
 
+    # Batasi jumlah dokumen fitting BERTopic (max_fit_docs) khusus dari split train saja
     max_fit = int(cfg.get("max_fit_docs", 0))
     if max_fit > 0 and len(train) > max_fit:
         chosen = rng.choice(train.index.to_numpy(), size=max_fit, replace=False)
@@ -155,6 +167,7 @@ def fit_and_assign_topics(docs: pd.DataFrame, cfg: dict, output_dir: Path) -> tu
     if len(fit) < int(cfg["min_topic_size"]) * 3:
         raise ValueError("Dokumen untuk fitting BERTopic terlalu sedikit dibanding min_topic_size.")
 
+    # Latih BERTopic pada sampel train, lalu proyeksikan seluruh dokumen sisa via transform()
     model = _build_model(cfg)
     fit_texts = fit["normalized_text"].map(topic_text).tolist()
     embedding_model = getattr(model, "embedding_model", None)
@@ -189,6 +202,7 @@ def fit_and_assign_topics(docs: pd.DataFrame, cfg: dict, output_dir: Path) -> tu
                 predicted.extend(int(x) for x in batch_topics)
         assigned.loc[remaining.index] = predicted
 
+    # Gabungkan kembali dokumen pujian generik (-2) agar total ulasan tetap utuh untuk pelaporan
     informative["topic_id"] = assigned.astype(int).to_numpy()
     informative["topic_split"] = informative["split"]
     generic["topic_id"] = -2
@@ -212,6 +226,7 @@ def fit_and_assign_topics(docs: pd.DataFrame, cfg: dict, output_dir: Path) -> tu
     keywords = pd.DataFrame(keyword_rows, columns=["topic_id", "keywords", "keyword_scores"])
     result = result.merge(keywords[["topic_id", "keywords"]], on="topic_id", how="left")
 
+    # Ringkas statistik dokumen per topik dan perkaya dengan judul topik Bahasa Indonesia
     info = info.rename(columns={"Name": "bertopic_name", "Count": "fit_count"})
     info = info[[c for c in ["Topic", "bertopic_name", "fit_count"] if c in info]].rename(columns={"Topic":"topic_id"})
     counts = result[result["topic_id"] >= -1].groupby("topic_id", as_index=False).agg(
@@ -225,6 +240,7 @@ def fit_and_assign_topics(docs: pd.DataFrame, cfg: dict, output_dir: Path) -> tu
     topics = enrich_topic_labels(topics)
     topics = topics.sort_values(["total_source_reviews", "unique_documents"], ascending=False)
 
+    # Simpan artefak model safetensors (tanpa bobot embedding ulang) jika diaktifkan di config
     if bool(cfg.get("save_topic_model", True)):
         model_path = output_dir / "bertopic_model"
         try:
@@ -240,6 +256,7 @@ def fit_full_corpus_topics(docs: pd.DataFrame, cfg: dict, output_dir: Path):
     This is the production model. The train/validation/test model remains
     separate and is used only for unbiased model and summarization evaluation.
     """
+    # Ambil seluruh dokumen informatif (tanpa split train/val/test) untuk melatih model produksi
     informative = docs.loc[~docs["is_generic_praise"].astype(bool)].copy().reset_index(drop=True)
     generic = docs.loc[docs["is_generic_praise"].astype(bool)].copy().reset_index(drop=True)
     if len(informative) < int(cfg["min_topic_size"]) * 3:
@@ -257,6 +274,7 @@ def fit_full_corpus_topics(docs: pd.DataFrame, cfg: dict, output_dir: Path):
     else:
         topic_ids, _ = model.fit_transform(texts)
 
+    # Tandai dokumen pujian generik sebagai -2 dan satukan ke tabel penetapan topik akhir
     informative["topic_id"] = [int(value) for value in topic_ids]
     informative["topic_split"] = "production"
     informative["split_strategy"] = "full_corpus_refit"
@@ -266,6 +284,7 @@ def fit_full_corpus_topics(docs: pd.DataFrame, cfg: dict, output_dir: Path):
     result = pd.concat([informative, generic], ignore_index=True)
     result["topic_id"] = result["topic_id"].astype(int)
 
+    # Ekstrak daftar kata kunci c-TF-IDF dan skor kepentingannya per klaster topik
     keyword_rows = []
     for tid in sorted(set(informative["topic_id"].tolist())):
         if tid == -1:
@@ -291,6 +310,7 @@ def fit_full_corpus_topics(docs: pd.DataFrame, cfg: dict, output_dir: Path):
     topics = enrich_topic_labels(topics)
     topics = topics.sort_values(["total_source_reviews", "unique_documents"], ascending=False)
 
+    # Simpan model BERTopic produksi agar siap dipakai di halaman Analyze New Reviews
     if bool(cfg.get("save_topic_model", True)):
         model_path = output_dir / "bertopic_model"
         try:

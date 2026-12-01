@@ -1,3 +1,8 @@
+# ==============================================================================
+# Modul inferensi real-time untuk menganalisis ulasan baru (input manual, teks
+# massal per baris, maupun unggahan CSV/XLSX) menggunakan model BERTopic &
+# metode summarization final yang sudah dilatih tanpa melatih ulang model.
+# ==============================================================================
 from __future__ import annotations
 
 import hashlib
@@ -17,10 +22,12 @@ from .preprocessing import topic_text, document_key
 from .summarization import MODEL_NAMES, build_sentence_pool, build_summary_texts, summarize_topic
 from .topic_labeling import classify_topic_kind, format_topic_label
 
+# Kolom metadata opsional yang dipertahankan jika pengguna mengunggah CSV terstruktur
 OPTIONAL_REVIEW_COLUMNS = ["score", "at", "sentiment", "issue_category", "severity_level", "appVersion", "reviewCreatedVersion", "replyContent", "repliedAt", "thumbsUpCount", "evidence_span", "confidence_score"]
 
 
 def _clean_raw_text(value: object) -> str:
+    # Bersihkan karakter pengganti UTF-8 rusak (\ufffd) atau null byte dari teks mentah
     if value is None or (isinstance(value, float) and np.isnan(value)):
         return ""
     text = str(value).replace("\ufffd", " ").replace("\x00", " ")
@@ -165,6 +172,7 @@ def load_inference_bundle(
             "Dependensi BERTopic/SentenceTransformer belum terpasang di virtual environment."
         ) from exc
 
+    # Muat bobot SentenceTransformer (utamakan cache lokal agar cepat & offline-friendly)
     model_name = cfg["embedding_model"]
     device = cfg.get("device", "cpu")
     try:
@@ -173,6 +181,7 @@ def load_inference_bundle(
         embedding_model = SentenceTransformer(model_name, device=device)
 
     topic_model = BERTopic.load(str(model_path), embedding_model=embedding_model)
+    # Cek apakah HDBSCAN memakai BaseCluster fallback (model tersimpan safetensors perlu ambang cosinus)
     uses_cosine_fallback = type(getattr(topic_model, "hdbscan_model", None)).__name__ == "BaseCluster"
     return {
         "topic_model": topic_model,
@@ -189,6 +198,7 @@ def _extract_topic_metadata(
     keywords_df: pd.DataFrame | None,
     n_keywords: int,
 ) -> tuple[dict[int, str], dict[int, str], dict[int, str]]:
+    # Bangun kamus label, kata kunci, dan jenis topik dengan urutan prioritas artefak tersimpan -> BERTopic
     label_map: dict[int, str] = {}
     kw_map: dict[int, str] = {}
     kind_map: dict[int, str] = {}
@@ -273,6 +283,7 @@ def analyze_new_reviews(
             raw_ids = raw_ids.where(~missing_id_mask, fallback)
         df["reviewId"] = raw_ids
 
+    # Bersihkan & normalisasi setiap ulasan masuk, pisahkan ulasan tidak valid (kosong/duplikat reviewId)
     df["content"] = df["content"].map(_clean_raw_text)
     df["normalized_text"] = df["content"].map(document_key)
     df["token_count"] = df["normalized_text"].map(lambda t: len(t.split()))
@@ -397,6 +408,7 @@ def analyze_new_reviews(
         lambda tid: kind_map.get(int(tid), "substantive")
     )
 
+    # Peta balik hasil topik ke tiap reviewId asli (termasuk duplikat identik)
     doc_lookup = assigned_docs.set_index("doc_id")[
         ["topic_id", "topic_label", "topic_kind", "topic_keywords", "topic_similarity", "topic_status", "is_generic_praise"]
     ].to_dict("index")
@@ -546,6 +558,7 @@ def analyze_new_reviews(
     }
 
 
+# Daftar artefak CSV yang disimpan pada cache demo full-dataset untuk pemuatan instan
 _CACHE_FRAMES = {
     "invalid_reviews": "demo_full_invalid.csv",
     "reviews_assigned": "demo_full_reviews_assigned.csv",

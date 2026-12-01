@@ -1,4 +1,7 @@
 """Small, dependency-light helpers for Excel report exports."""
+# ==============================================================================
+# Utilitas ekspor tabel laporan/worksheet ke file Excel (.xlsx) dalam memori.
+# ==============================================================================
 from __future__ import annotations
 
 from io import BytesIO
@@ -21,10 +24,12 @@ def build_xlsx_bytes(sheets: Mapping[str, pd.DataFrame]) -> bytes:
     used_names: set[str] = set()
     with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
         for requested_name, frame in sheets.items():
+            # Bersihkan karakter terlarang Excel dan potong panjang nama sheet maksimal 31 karakter
             base = re.sub(r"[\[\]:*?/\\]", "_", str(requested_name)).strip(" '") or "Sheet"
             base = base[:31]
             name = base
             suffix = 1
+            # Tambahkan akhiran angka bila terjadi tabrakan nama sheet (case-insensitive)
             while name.casefold() in used_names:
                 marker = f"_{suffix}"
                 name = f"{base[:31 - len(marker)]}{marker}"

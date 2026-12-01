@@ -1,3 +1,8 @@
+# ==============================================================================
+# Modul evaluasi resmi berbasis ringkasan rujukan manusia (Gold Reference):
+# Mengelola pembuatan template anotasi, perhitungan ROUGE-1/2/L, char n-gram F1,
+# BERTScore, ablasi panjang kalimat, hingga tabel best/worst error analysis.
+# ==============================================================================
 from __future__ import annotations
 import json
 from pathlib import Path
@@ -8,6 +13,7 @@ from .summarization import summarize_topic, build_summary_texts, MODEL_NAMES
 
 def create_reference_templates(assignments: pd.DataFrame, topics: pd.DataFrame, output_dir: Path, cfg: dict) -> None:
     """Buat lembar kerja anotasi manusia; kolom reference_summary sengaja dikosongkan."""
+    # Ambil hanya topik terbesar dari split test (bukan train/val) untuk menjaga integritas holdout
     refs_path = output_dir / "reference_summaries_template.csv"
     examples_path = output_dir / "reference_examples.csv"
     test_docs = assignments[(assignments["topic_split"] == "test") & (assignments["topic_id"] >= 0)].copy()
@@ -132,6 +138,7 @@ def create_topic_quality_template(assignments: pd.DataFrame, topics: pd.DataFram
 
 
 def _character_f1(reference: str, prediction: str) -> float:
+    # Hitung kemiripan karakter n-gram (n=1..6) sebagai metrik pelengkap ROUGE untuk teks ber-typo
     from collections import Counter
     from .preprocessing import topic_text
     scores = []
@@ -145,6 +152,7 @@ def _character_f1(reference: str, prediction: str) -> float:
 
 
 def _rouge_scores(reference: str, prediction: str) -> dict:
+    # Evaluasi F1-measure ROUGE-1, ROUGE-2, dan ROUGE-L terhadap reference_summary manusia
     try:
         from rouge_score import rouge_scorer
     except ImportError as exc:
@@ -239,6 +247,7 @@ def _add_bertscore(predictions: pd.DataFrame, cfg: dict) -> tuple[pd.DataFrame, 
 
 def run_evaluation(assignments: pd.DataFrame, topics: pd.DataFrame, keywords: pd.DataFrame,
                    output_dir: Path, cfg: dict, embedding_model=None) -> dict:
+    # Mode fail-closed: abaikan evaluasi ROUGE jika reference_summary manusia masih kosong semua
     refs_path = output_dir / "reference_summaries_template.csv"
     if not refs_path.exists():
         return {"status": "awaiting_reference_summaries", "evaluated_topics": 0}
@@ -260,6 +269,7 @@ def run_evaluation(assignments: pd.DataFrame, topics: pd.DataFrame, keywords: pd
         return {"status": "awaiting_reference_summaries", "evaluated_topics": 0,
                 "message": "Isi reference_summary dengan ringkasan yang ditulis manusia; jangan gunakan keluaran model sebagai referensi."}
 
+    # Pastikan hanya dokumen uji yang persis tercantum di evaluation_doc_ids yang dievaluasi (fail-closed)
     test_docs = assignments[(assignments["topic_split"] == "test") & (assignments["topic_id"] >= 0)].copy()
     keyword_map = keywords.set_index("topic_id")["keywords"].to_dict() if not keywords.empty else {}
     pred_rows, ablation_rows = [], []
